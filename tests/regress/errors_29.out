@@ -1,0 +1,5 @@
+exit 1
+errors_29.cyp:4:8: error: struct 'A' contains itself
+ 4 | struct A:
+            ^
+  hint: make it a class, or store it in a list

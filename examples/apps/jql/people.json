@@ -1,0 +1,8 @@
+{
+  "people": [
+    {"name": "Ali", "age": 31, "address": {"city": "Baghdad", "zip": "10011"}, "tags": ["admin", "ops"]},
+    {"name": "Zoë", "age": 27, "address": {"city": "Paris", "zip": "75001"}, "tags": ["dev"]},
+    {"name": "Mariam", "age": 45, "address": {"city": "Baghdad", "zip": "10045"}, "tags": ["dev", "ops"]},
+    {"name": "Bo", "address": {"city": "Oslo", "zip": "0150"}, "tags": []}
+  ]
+}

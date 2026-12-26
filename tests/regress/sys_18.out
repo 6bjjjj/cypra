@@ -1,0 +1,4 @@
+exit 1
+sys_18.cyp:9:7: error: Channel[int] has no method 'try_send'
+ 9 | print(c.try_send(2))
+           ^^^^^^^^^^^^^

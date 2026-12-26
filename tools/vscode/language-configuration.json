@@ -1,0 +1,33 @@
+{
+  "comments": { "lineComment": "#" },
+  "brackets": [["{", "}"], ["[", "]"], ["(", ")"]],
+  "autoClosingPairs": [
+    { "open": "{", "close": "}" },
+    { "open": "[", "close": "]" },
+    { "open": "(", "close": ")" },
+    { "open": "\"\"\"", "close": "\"\"\"", "notIn": ["string", "comment"] },
+    { "open": "'''", "close": "'''", "notIn": ["string", "comment"] },
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] },
+    { "open": "'", "close": "'", "notIn": ["string", "comment"] }
+  ],
+  "surroundingPairs": [["{", "}"], ["[", "]"], ["(", ")"], ["\"", "\""], ["'", "'"]],
+  "autoCloseBefore": ";:.,=}])> \n\t",
+  "folding": {
+    "offSide": true,
+    "markers": { "start": "^\\s*#\\s*region\\b", "end": "^\\s*#\\s*endregion\\b" }
+  },
+  "wordPattern": {
+    "pattern": "(-?\\d*\\.\\d\\w*)|([^\\s`~!@#%^&*()\\-=+\\[{\\]}\\\\|;:'\",.<>/?\u060c\u061b\u061f]+)",
+    "flags": "u"
+  },
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*(?:def|class|struct|trait|enum|for|if|elif|else|while|try|with|finally|except|match|case|test|parallel)\\b.*:\\s*(?:#.*)?$",
+    "decreaseIndentPattern": "^\\s*(?:elif|else|except|finally)\\b.*:\\s*(?:#.*)?$"
+  },
+  "onEnterRules": [
+    {
+      "beforeText": "^\\s*(?:return|raise|break|continue|pass)\\b[^\\[({]*$",
+      "action": { "indent": "outdent" }
+    }
+  ]
+}

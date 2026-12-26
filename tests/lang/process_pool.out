@@ -1,0 +1,5 @@
+exit 0
+[True, False, True, True, False]
+1024 True
+caught three
+str NoneType

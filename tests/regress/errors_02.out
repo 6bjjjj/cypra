@@ -1,0 +1,8 @@
+exit 1
+errors_02.cyp:11:25:
+    def go(self): print(self.s + "!")
+                        ^
+AttributeError: 'B' object has no attribute 's'
+called from A.__init__ (errors_02.cyp:4)
+called from B.__init__ (errors_02.cyp:9)
+called from <main> (errors_02.cyp:12)

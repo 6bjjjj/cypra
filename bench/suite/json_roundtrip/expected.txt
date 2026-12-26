@@ -1,0 +1,6 @@
+input 4329065 chars, 3 rounds
+values 174325: objects 24211, arrays 19484, strings 32808, numbers 82419, bools 7627, nulls 7776
+sum of numbers 533429279476938.188
+compact length 2306040, all rounds 6918120
+head {"generated":"2026-12-24","items":[{"active":false,"dims":{"depth":91.76
+tail land","storm","alpha"]}],"source":"JSON bench suite \u26a1","version":3}

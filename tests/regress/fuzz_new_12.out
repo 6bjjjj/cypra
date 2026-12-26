@@ -1,0 +1,8 @@
+exit 1
+fuzz_new_12.cyp:8:44: error: data race: 'rd' may read 'out' while other iterations of this parallel loop change it
+ 8 | parallel for i in range(1000000): out[i] = rd(999999 - i) + 1
+                                                ^^^^^^^^^^^^^^
+  hint: read from a copy, or write the results to a new list
+fuzz_new_12.cyp:8:1: note: the parallel loop is here
+ 8 | parallel for i in range(1000000): out[i] = rd(999999 - i) + 1
+     ^^^^^^^^

@@ -1,0 +1,8 @@
+exit 1
+features_16.cyp:11:13: error: data race: 'append' changes a list that other threads can see inside a parallel loop
+ 11 |             e.data.append(i)
+                  ^^^^^^^^^^^^^^^^
+  hint: write results to 'out[i]' at the loop index, accumulate numbers with '+=', or build new objects inside the loop
+features_16.cyp:7:5: note: the parallel loop is here
+ 7 |     parallel for i in range(300000):
+         ^^^^^^^^

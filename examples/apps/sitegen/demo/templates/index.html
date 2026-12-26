@@ -1,0 +1,2 @@
+{% extends "base.html" %}{% block main %}{% for p in posts %}<h2><a href="{{ p.url }}">{{ p.title }}</a></h2><p>{{ p.summary }}</p><p>{% for t in p.tags %}#{{ t }} {% endfor %}</p>
+{% else %}<p>No posts.</p>{% endfor %}<p>{{ number }}/{{ total }}{% if previous %} <a href="{{ previous }}">previous</a>{% endif %}{% if next %} <a href="{{ next }}">next</a>{% endif %}</p>{% endblock %}

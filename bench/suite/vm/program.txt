@@ -1,0 +1,79 @@
+; Counts the primes below 300000 by trial division and sums them, then sums the squares of 0 .. 2999999 modulo 1000003.
+; Variables: 0 n, 1 d, 2 count, 3 total, 4 i, 5 acc. Each line: instruction, argument, and after ';' a comment.
+PUSH 2          ; 0  n = 2
+STORE 0         ; 1
+PUSH 0          ; 2  count = 0
+STORE 2         ; 3
+PUSH 0          ; 4  total = 0
+STORE 3         ; 5
+; outer:
+LOAD 0          ; 6  while n < 300000
+PUSH 300000     ; 7
+LT              ; 8
+JZ 40           ; 9
+PUSH 2          ; 10  d = 2
+STORE 1         ; 11
+; inner:
+LOAD 1          ; 12  while d * d <= n
+LOAD 1          ; 13
+MUL             ; 14
+LOAD 0          ; 15
+LE              ; 16
+JZ 27           ; 17
+LOAD 0          ; 18  if n % d == 0: n is not a prime
+LOAD 1          ; 19
+MOD             ; 20
+JZ 35           ; 21
+LOAD 1          ; 22  d = d + 1
+PUSH 1          ; 23
+ADD             ; 24
+STORE 1         ; 25
+JMP 12          ; 26
+; prime:
+LOAD 2          ; 27  count = count + 1
+PUSH 1          ; 28
+ADD             ; 29
+STORE 2         ; 30
+LOAD 3          ; 31  total = total + n
+LOAD 0          ; 32
+ADD             ; 33
+STORE 3         ; 34
+; next:
+LOAD 0          ; 35  n = n + 1
+PUSH 1          ; 36
+ADD             ; 37
+STORE 0         ; 38
+JMP 6           ; 39
+; primes_done:
+LOAD 2          ; 40  print(count)
+PRINT           ; 41
+LOAD 3          ; 42  print(total)
+PRINT           ; 43
+PUSH 0          ; 44  acc = 0
+STORE 5         ; 45
+PUSH 0          ; 46  i = 0
+STORE 4         ; 47
+; squares:
+LOAD 4          ; 48  while i < 3000000
+PUSH 3000000    ; 49
+LT              ; 50
+JZ 67           ; 51
+LOAD 5          ; 52  acc = (acc + i * i - i) % 1000003
+LOAD 4          ; 53
+LOAD 4          ; 54
+MUL             ; 55
+ADD             ; 56
+LOAD 4          ; 57
+SUB             ; 58
+PUSH 1000003    ; 59
+MOD             ; 60
+STORE 5         ; 61
+LOAD 4          ; 62  i = i + 1
+PUSH 1          ; 63
+ADD             ; 64
+STORE 4         ; 65
+JMP 48          ; 66
+; squares_done:
+LOAD 5          ; 67  print(acc)
+PRINT           ; 68
+HALT            ; 69

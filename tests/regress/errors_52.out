@@ -1,0 +1,5 @@
+exit 1
+errors_52.cyp:5:7: error: expected int for the result of __len__ but got str
+ 5 | print(len(A()))
+           ^^^^^^^^
+  hint: parse it with int(x)

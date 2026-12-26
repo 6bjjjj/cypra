@@ -1,0 +1,2 @@
+exit 0
+Node(name='root', parent=None, children=[Node(name='a', parent=Node(...), children=[]), Node(name='b', parent=Node(...), children=[])])

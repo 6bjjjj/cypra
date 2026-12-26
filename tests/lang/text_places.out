@@ -1,0 +1,14 @@
+exit 0
+text of the module, BCCDDDEEEEFFFFF FFF True
+hello somebody with a long name! hello x! hello somebody with a long name? hello theenough
+[Point(name='point 1', x=1, label='int 4444'), Point(name='point 22', x=2, label='short')] Pair(a=Point(name='point 1', x=1, label='int 4444'), b=Point(name='point 333+', x=-1, label='int 4444'))
+True False
+one 22=22 three/four five/None 666666666666666666=666666666666666666 a/considerably-longer-word seventeen/letters . Token.Word('one') Token.Both('five', None)
+True ine 1;line 1;line  299;line 299;lin
+4000 3-9 9993-10029951 4000
+4001 0-00-0 9998244-31629998244-3162 True
+a36a37a38a39 b36b37b38b39 a27a28a29a30 a growing text witha0|b5b6b7 6a27a28a29a30|b38b39 129 129
+['pieces of a', ' text that ', 'is cut whil', 'e it is wal', 'ked over']
+['name-', 'name-', 'name--1', 'name--1', 'name--1-22', 'name--1-22']
+('f the module, which ', 7, ('inner he text of ', 'e text of the mod')) inner he text of 
+again: 'text of the module, which 7580'

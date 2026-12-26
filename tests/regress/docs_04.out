@@ -1,0 +1,8 @@
+exit 1
+docs_04.cyp:5:12: error: f() takes 1 positional argument(s) but 2 given
+ 5 | print(f(1, 2))
+                ^
+  hint: pass 'b' by name: b=...
+docs_04.cyp:3:5: note: defined here
+ 3 | def f(a, *, b): return a + b
+         ^

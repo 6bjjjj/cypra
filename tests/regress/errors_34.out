@@ -1,0 +1,7 @@
+exit 1
+errors_34.cyp:5:7: error: 'x' was deleted
+ 5 | print(x)
+           ^
+errors_34.cyp:4:5: note: by this 'del'
+ 4 | del x
+         ^

@@ -1,0 +1,62 @@
+exit 0
+['bob', 'amy'] 4 True 2 None 2 high True
+no file
+BOB AMY Namespace(names=['bob', 'amy'], count=3, loud=True, rate=2, out=None, verbose=2, level='high')
+3 ['count', 'level', 'loud']
+usage: greet [-h] [-c COUNT] [--loud] [-r RATE] [--out FILE] [-v]
+             [--level {low,high}] [--version]
+             names [names ...]
+
+Greets people.
+
+positional arguments:
+  names                 who to greet
+
+options:
+  -h, --help            show this help message and exit
+  -c COUNT, --count COUNT
+                        repetitions (default: 1)
+  --loud                shout
+  -r RATE, --rate RATE  a rate
+  --out FILE            where to write
+  -v, --verbose
+  --level {low,high}    how much
+  --version             show program's version number and exit
+
+That is all.
+
+Namespace(names=['x'], count=1, loud=False, rate=2, out=None, verbose=0, level='low')
+Namespace(names=['x'], count=5, loud=False, rate=1.5, out='f.txt', verbose=0, level='low')
+exit 2
+exit 2
+exit 2
+exit 2
+exit 2
+greet 1.0
+exit 0
+Namespace(names=['x'], count=1, loud=True, rate=2, out=None, verbose=0, level='low')
+exit 2
+usage: greet [-h] [-c COUNT] [--loud] [-r RATE] [--out FILE] [-v]
+             [--level {low,high}] [--version]
+             names [names ...]
+greet: error: the following arguments are required: names
+usage: greet [-h] [-c COUNT] [--loud] [-r RATE] [--out FILE] [-v]
+             [--level {low,high}] [--version]
+             names [names ...]
+greet: error: argument -c/--count: invalid int value: 'abc'
+usage: greet [-h] [-c COUNT] [--loud] [-r RATE] [--out FILE] [-v]
+             [--level {low,high}] [--version]
+             names [names ...]
+greet: error: argument --level: invalid choice: 'mid' (choose from low, high)
+usage: greet [-h] [-c COUNT] [--loud] [-r RATE] [--out FILE] [-v]
+             [--level {low,high}] [--version]
+             names [names ...]
+greet: error: unrecognized arguments: --zzz 5
+usage: greet [-h] [-c COUNT] [--loud] [-r RATE] [--out FILE] [-v]
+             [--level {low,high}] [--version]
+             names [names ...]
+greet: error: argument -c/--count: expected one argument
+usage: greet [-h] [-c COUNT] [--loud] [-r RATE] [--out FILE] [-v]
+             [--level {low,high}] [--version]
+             names [names ...]
+greet: error: ambiguous option: --l could match --loud, --level

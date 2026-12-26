@@ -1,0 +1,5 @@
+exit 1
+sys_07.cyp:5:5: error: 'spawn' needs the call of a named function
+ 5 | t = spawn (lambda x: x * k)(3)
+         ^^^^^
+  hint: write spawn f(x); define a function for a lambda

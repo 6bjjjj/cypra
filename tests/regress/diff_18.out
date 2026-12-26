@@ -1,0 +1,9 @@
+exit 1
+B
+diff_18.cyp:14:19:
+    print(len(self.xs), self.s, len(self.s))
+              ^
+AttributeError: 'B' object has no attribute 'xs'
+called from A.__init__ (diff_18.cyp:5)
+called from B.__init__ (diff_18.cyp:9)
+called from <main> (diff_18.cyp:15)

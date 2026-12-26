@@ -1,0 +1,4 @@
+exit 1
+features_18.cyp:6:9: error: the index 'i' of a parallel loop cannot be assigned
+ 6 |         i = 0
+             ^

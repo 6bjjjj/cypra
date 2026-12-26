@@ -1,0 +1,8 @@
+exit 1
+sys_16.cyp:5:36: error: data race: changing an object that other threads can see inside a parallel loop
+ 5 | parallel for i in range(0, 10, 2): ys[i] = i
+                                        ^^
+  hint: write results to 'out[i]' at the loop index, accumulate numbers with '+=', or build new objects inside the loop
+sys_16.cyp:5:1: note: the parallel loop is here
+ 5 | parallel for i in range(0, 10, 2): ys[i] = i
+     ^^^^^^^^

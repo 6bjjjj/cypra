@@ -1,0 +1,11 @@
+bfs from 0: reached 199991, eccentricity 8, total distance 1121299
+bfs from 25000: reached 199991, eccentricity 7, total distance 1104463
+bfs from 50000: reached 199991, eccentricity 8, total distance 1107157
+bfs from 75000: reached 199991, eccentricity 8, total distance 1124199
+bfs from 100000: reached 199991, eccentricity 8, total distance 1244419
+bfs from 125000: reached 199991, eccentricity 7, total distance 1100062
+bfs from 150000: reached 199991, eccentricity 8, total distance 1122542
+bfs from 175000: reached 199991, eccentricity 8, total distance 1118278
+dijkstra from 0: reached 199991, farthest 269, total distance 26180510
+dijkstra from 1: reached 199991, farthest 305, total distance 25763067
+dijkstra from 2: reached 199991, farthest 257, total distance 28061105

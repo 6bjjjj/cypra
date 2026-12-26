@@ -1,0 +1,8 @@
+exit 1
+features_15.cyp:11:5: error: spawned code uses the global variable 'x', which other threads may change
+ 11 |     (spawn f()).join()
+          ^^^^^^^^^^^
+  hint: pass the value as an argument; only constants (assigned once, immutable type) are visible to other threads
+features_15.cyp:6:5: note: it is used here
+ 6 |     x = [f"item{i}" for i in range(1000)]
+         ^

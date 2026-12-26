@@ -1,0 +1,4 @@
+exit 1
+errors_48.cyp:5:7: error: round() takes at most 2 arguments but 4 given
+ 5 | print(round(1, 2, 3, 4))
+           ^^^^^^^^^^^^^^^^^

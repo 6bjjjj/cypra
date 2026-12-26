@@ -1,0 +1,21 @@
+exit 0
+80 True tail 1tail 2tail 3tail 4tail 5 start of a text and more+ plain field number 399!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!+ [' and more+', 'field 35 with "many" words wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww+', 'plain field number 35+', 'field 36 with "many" words wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww+', 'plain field number 36+', 'field 37 with "many" words wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww+', 'plain field number 37+', 'field 38 with "many" words wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww+', 'plain field number 38+', 'field 39 with "many" words wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww+', 'plain field number 39!!!!!!!!+']
+ghijAAAA ghijBBBB ghijCCCC 504 504 504
+abcdefghijklmnopqrstuv""xyz1 abcdefghijklmnopqrstuv""xyz2 abcdefghijklmnopqrstuv""xyz 21 "abcdefghijklmnopqrstuv""""xyz
+['a', 'b']
+['c', 'd/ne', 'f']
+['new', '1', 'é1"']
+['changed,"line"', 'long enough to lie outside']
+['new', '3', 'é3"']
+['new', '4', 'é4"']
+['new', '5', 'é5"']
+['1', '2'] ['1', '2']
+['3', '4"'] ['3', '4"']
+['5', 'é'] ['5', 'é']
+['a', 'b'] ['c', 'd']
+['e', 'f'] ['g', 'h']
+['end']
+end ['x', 'y,"z"'] ['y', 'z']
+end ['w', '1,2'] ['1', '2']
+wrong lengths: 0
+True 9000 20247750.0

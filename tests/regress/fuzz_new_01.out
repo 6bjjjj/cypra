@@ -1,0 +1,11 @@
+exit 1
+fuzz_new_01.cyp:13:38: error: data race: 'bump' changes an object that other threads can see inside a parallel loop
+ 13 |     parallel for i in range(300000): h[0].bump(i)
+                                           ^^^^^^^^^^^^
+  hint: write results to 'out[i]' at the loop index, accumulate numbers with '+=', or build new objects inside the loop
+fuzz_new_01.cyp:9:9: note: the change happens here
+ 9 |         self.n += len(s) - len(s) + 1
+             ^^^^
+fuzz_new_01.cyp:13:5: note: the parallel loop is here
+ 13 |     parallel for i in range(300000): h[0].bump(i)
+          ^^^^^^^^

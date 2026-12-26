@@ -1,0 +1,5 @@
+exit 1
+errors_16.cyp:4:4: error: Cypra has no ++ or --
+ 4 | x++
+        ^
+  hint: use 'x += 1' or 'x -= 1'

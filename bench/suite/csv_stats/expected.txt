@@ -1,0 +1,13 @@
+250000 rows, 12 columns
+id: numeric, count 250000, missing 0, min 1.0000, max 250000.0000, mean 125000.5000, std 72168.7836
+name: text, count 250000, missing 0, distinct 9679, top [Hussein Davies] x 177, length 7..25, mean length 11.439
+email: text, count 250000, missing 0, distinct 236114, top [rami.yasin621@example.com] x 5, length 20..38, mean length 26.042
+city: text, count 250000, missing 0, distinct 40, top [Lisbon] x 6430, length 3..16, mean length 6.304
+age: numeric, count 242448, missing 7552, min 18.0000, max 90.0000, mean 53.9570, std 21.0481
+score: numeric, count 237643, missing 12357, min 0.0000, max 100.0000, mean 49.9448, std 28.9490
+amount: numeric, count 250000, missing 0, min -500.0000, max 5000.0000, mean 2251.0001, std 1588.7574
+quantity: numeric, count 250000, missing 0, min 1.0000, max 100.0000, mean 50.5387, std 28.8383
+date: text, count 250000, missing 0, distinct 2688, top [2019-08-20] x 129, length 10..10, mean length 10.000
+active: text, count 250000, missing 0, distinct 2, top [false] x 125407, length 4..5, mean length 4.502
+tags: text, count 187319, missing 62681, distinct 1464, top [returned] x 5296, length 3..23, mean length 10.372
+note: text, count 220165, missing 29835, distinct 171627, top [ok] x 6587, length 2..113, mean length 37.553

@@ -1,0 +1,13 @@
+exit 0
+reflected 1 r2
+swapped < r1 r2
+store: Python evaluates 2 1 2 1
+aug: Python 1 2 1 2
+struct method: Python 1 2 1 2
+dict: Python 1 2 3 4 1 2 3 4
+kwargs: Python 1 2 3 1 2 3
+tuple store: Python 2 3 0 1 2 3 0 1
+cond: Python 0 2 0 2
+fstr: 1 2 3 1 2 3
+slice store: Python 5 0 2 5 0 2
+chain: 1 2 3 1 2 3

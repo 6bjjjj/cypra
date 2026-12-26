@@ -1,0 +1,11 @@
+exit 1
+features_14.cyp:9:9: error: data race: 'inc' changes an object that other threads can see inside a parallel loop
+ 9 |         inc()
+             ^^^^^
+  hint: write results to 'out[i]' at the loop index, accumulate numbers with '+=', or build new objects inside the loop
+features_14.cyp:7:9: note: the change happens here
+ 7 |         n += 1
+             ^
+features_14.cyp:8:5: note: the parallel loop is here
+ 8 |     parallel for i in range(3000000):
+         ^^^^^^^^

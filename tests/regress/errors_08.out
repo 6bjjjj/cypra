@@ -1,0 +1,8 @@
+exit 1
+errors_08.cyp:8:11: error: 'x' may be used before it is assigned
+ 8 |     print(x + "!")
+               ^
+  hint: assign it on every path, for example before the 'if' or loop
+errors_08.cyp:7:14: note: it is assigned here
+ 7 |     y = n?.m(x := "abc")
+                  ^

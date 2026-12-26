@@ -1,0 +1,11 @@
+exit 1
+errors_01.cyp:6:9: error: __init__ does not set field 'x' on every path
+ 6 |     def __init__(self, n: int):
+             ^^^^^^^^
+  hint: give it a value, or make it optional ('T?') and set it to None
+errors_01.cyp:5:5: note: the field is declared here
+ 5 |     x: str
+         ^
+errors_01.cyp:4:7: note: while checking __init__(int) for this call
+ 4 | class A:
+           ^

@@ -1,0 +1,8 @@
+exit 1
+errors_late_first_read.cyp:5:9: error: cannot tell the type of attribute 'size' yet: 'describe' returns it, but no code that stores it was checked before
+ 5 |     def describe(self):
+             ^^^^^^^^
+  hint: set it in __init__, or declare it in the class body, e.g. 'size: int = 0'
+errors_late_first_read.cyp:12:11: note: while checking describe() for this call
+ 12 |     print(g.describe())
+                ^^^^^^^^^^^^

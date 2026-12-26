@@ -1,0 +1,6 @@
+exit 0
+['10', '30', '30', '10']
+['IndexError list index out of range', 'IndexError list index out of range', 'IndexError list index out of range', 'IndexError list index out of range'] IndexError list index out of range IndexError list index out of range
+0 998 [2, 4, 5] [997, 999]
+['a', 'c', 'b']
+list.remove(x): x not in list

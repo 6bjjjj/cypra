@@ -1,0 +1,51 @@
+# The numbers of system errors, like Python's errno: compare e.errno of an OSError with them.
+#
+#     try: open("x.txt")
+#     except OSError as e: print(e.errno == errno.ENOENT, errno.errorcode[e.errno ?? 0])
+#
+# Cypra gives an error the same number on every system where Python does; those of network errors are the numbers of the system.
+
+extern def cys_platform() -> str
+_WIN = cys_platform() == "windows"
+EPERM = 1
+ENOENT = 2
+EINTR = 4
+EIO = 5
+ENOEXEC = 8
+EBADF = 9
+ECHILD = 10
+EAGAIN = 11
+EWOULDBLOCK = 10035 if _WIN else 11
+ENOMEM = 12
+EACCES = 13
+EFAULT = 14
+EBUSY = 16
+EEXIST = 17
+EXDEV = 18
+ENODEV = 19
+ENOTDIR = 20
+EISDIR = 21
+EINVAL = 22
+EMFILE = 24
+EFBIG = 27
+ENOSPC = 28
+ESPIPE = 29
+EROFS = 30
+EPIPE = 32
+EDOM = 33
+ERANGE = 34
+ENAMETOOLONG = 38 if _WIN else 36
+ENOTEMPTY = 41 if _WIN else 39
+EADDRINUSE = 10048 if _WIN else 98
+EADDRNOTAVAIL = 10049 if _WIN else 99
+ENETUNREACH = 10051 if _WIN else 101
+ECONNABORTED = 10053 if _WIN else 103
+ECONNRESET = 10054 if _WIN else 104
+ENOTCONN = 10057 if _WIN else 107
+ETIMEDOUT = 10060 if _WIN else 110
+ECONNREFUSED = 10061 if _WIN else 111
+EHOSTUNREACH = 10065 if _WIN else 113
+errorcode = {EPERM: "EPERM", ENOENT: "ENOENT", EINTR: "EINTR", EIO: "EIO", EBADF: "EBADF", EAGAIN: "EAGAIN", ENOMEM: "ENOMEM", EACCES: "EACCES", EBUSY: "EBUSY", EEXIST: "EEXIST",
+    ENOTDIR: "ENOTDIR", EISDIR: "EISDIR", EINVAL: "EINVAL", EMFILE: "EMFILE", ENOSPC: "ENOSPC", EROFS: "EROFS", EPIPE: "EPIPE", ENAMETOOLONG: "ENAMETOOLONG", ENOTEMPTY: "ENOTEMPTY",
+    EADDRINUSE: "EADDRINUSE", EADDRNOTAVAIL: "EADDRNOTAVAIL", ENETUNREACH: "ENETUNREACH", ECONNABORTED: "ECONNABORTED", ECONNRESET: "ECONNRESET", ENOTCONN: "ENOTCONN", ETIMEDOUT: "ETIMEDOUT",
+    ECONNREFUSED: "ECONNREFUSED", EHOSTUNREACH: "EHOSTUNREACH"}

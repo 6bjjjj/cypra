@@ -1,0 +1,10 @@
+*.exe
+*.pdb
+*.obj
+pgo/
+.stamps.json
+.build.json
+*/shakespeare.txt
+input.csv
+input.json
+input.src

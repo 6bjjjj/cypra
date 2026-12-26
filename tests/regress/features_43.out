@@ -1,0 +1,5 @@
+exit 0
+False True expected False True
+1200 expected 1200
+ok
+400 expected OverflowError or 400; int raises for 1 << 63

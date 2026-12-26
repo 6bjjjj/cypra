@@ -1,0 +1,21 @@
+exit 0
+INFO size 5
+INFO n 7
+INFO f   2.5
+INFO p 005
+INFO two 5 None
+INFO headers: {}
+INFO var: {}
+INFO by name 1
+INFO by name 1
+INFO json 1
+INFO json {}
+INFO key 5 6
+INFO large 18446744073709551615
+end
+--- Logging error ---
+OverflowError: cannot convert float infinity to integer
+Message: 'eta %d s'
+--- Logging error ---
+RuntimeError: no text
+Message: 'broken %s'

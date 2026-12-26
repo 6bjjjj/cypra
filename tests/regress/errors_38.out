@@ -1,0 +1,5 @@
+exit 1
+errors_38.cyp:3:7: error: sum() adds numbers, not strings
+ 3 | print(sum(["a", "b"]))
+           ^^^^^^^^^^^^^^^
+  hint: use "".join(xs)

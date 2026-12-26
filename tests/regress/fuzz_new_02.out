@@ -1,0 +1,11 @@
+exit 1
+fuzz_new_02.cyp:14:42: error: data race: 'put' changes an object that other threads can see inside a parallel loop
+ 14 |         parallel for i in range(len(h)): h[i].put(i)
+                                               ^^^^^^^^^^^
+  hint: write results to 'out[i]' at the loop index, accumulate numbers with '+=', or build new objects inside the loop
+fuzz_new_02.cyp:7:28: note: the change happens here
+ 7 |     def put(self, k: int): self.xs = [k + q for q in range(50)]
+                                ^^^^
+fuzz_new_02.cyp:14:9: note: the parallel loop is here
+ 14 |         parallel for i in range(len(h)): h[i].put(i)
+              ^^^^^^^^

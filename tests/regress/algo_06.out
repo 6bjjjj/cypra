@@ -1,0 +1,10 @@
+exit 1
+algo_06.cyp:16:11: error: 'undefined_name' is not defined
+ 16 |     print(undefined_name)
+                ^^^^^^^^^^^^^^
+algo_06.cyp:14:5: note: while checking helper(int) for this call
+ 14 |     helper(n)
+          ^^^^^^^^^
+algo_06.cyp:17:1: note: while checking walk(int) for this call
+ 17 | walk(3)
+      ^^^^^^^

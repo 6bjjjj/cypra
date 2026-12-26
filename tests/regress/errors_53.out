@@ -1,0 +1,5 @@
+exit 1
+errors_53.cyp:6:9: error: method 'move' needs a 'self' parameter
+ 6 |     def move(dx: int) -> int: return dx
+             ^^^^
+  hint: write 'def move(self, ...)', or mark it with @staticmethod

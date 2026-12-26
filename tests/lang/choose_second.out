@@ -1,0 +1,7 @@
+exit 1
+choose_second.cyp:9:13:
+    out[k] = b[j]
+    ^
+IndexError: list assignment index out of range (index 7, length 7)
+called from main (choose_second.cyp:15)
+called from <main> (choose_second.cyp:17)

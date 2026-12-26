@@ -1,0 +1,5 @@
+exit 1
+features_11b.cyp:7:5: error: this match does not handle None
+ 7 |     match c:
+         ^^^^^
+  hint: add the missing case, or 'case _:'

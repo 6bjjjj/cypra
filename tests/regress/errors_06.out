@@ -1,0 +1,8 @@
+exit 1
+errors_06.cyp:9:5: error: spawned code uses the global variable 'g', which other threads may change
+ 9 | t = spawn work(1000000)
+         ^^^^^
+  hint: pass the value as an argument; only constants (assigned once, immutable type) are visible to other threads
+errors_06.cyp:8:9: note: it is used here
+ 8 |         g = i
+             ^

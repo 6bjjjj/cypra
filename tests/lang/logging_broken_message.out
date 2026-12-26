@@ -1,0 +1,16 @@
+exit 0
+WARNING fine 3
+the program goes on
+ERROR 1 and %
+ERROR 50% of it
+ERROR   2.2|ab  |0007|ff|'q'
+CRITICAL True None
+--- Logging error ---
+TypeError: not all arguments converted during string formatting
+Message: 'too many'
+--- Logging error ---
+TypeError: not enough arguments for format string
+Message: '%s and %s'
+--- Logging error ---
+TypeError: %d format: a real number is required, not str
+Message: '%d'

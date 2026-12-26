@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block title %}{{ post.title }} | {{ site.name }}{% endblock %}
+{% block main %}<article><h1>{{ post.title }}</h1><p>{{ post.date | date("%d %B %Y") }}, {{ post.minutes }} min{% if post.extra.author %}, {{ post.extra.author }}{% endif %}</p>
+{% if post.toc | length > 2 %}<ul>{% for t in post.toc %}<li class="l{{ t.level }}"><a href="#{{ t.id }}">{{ t.text }}</a></li>{% endfor %}</ul>{% endif %}
+{{ post.body | safe }}
+<p>{% if newer %}<a href="{{ newer.url }}">{{ newer.title }}</a>{% endif %} {% if older %}<a href="{{ older.url }}">{{ older.title }}</a>{% endif %}</p></article>{% endblock %}

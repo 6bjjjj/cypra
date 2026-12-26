@@ -1,0 +1,12 @@
+exit 0
+3 [3] 3 t=3 [5]
+(1, 2) (1, 2, 3) ()
+(1, 1.0, '3') ('4', '5')
+known a parameter known known known a parameter known
+2 2 1
+none 5 7 none [1, 2]
+0 yes yes
+[7] [1, 5]
+(3, 2)
+22 33 3 13
+2 1 (2, 0) pair (1, 2)

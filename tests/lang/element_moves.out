@@ -1,0 +1,12 @@
+exit 0
+4001 4
+1000 1 0
+1003 1003 1
+9009 9 29002
+6 6 3
+3 3 101
+[3, 2, 4, 0] 251
+IndexError list index out of range
+ValueError argument 2
+IndexError list index out of range
+[10, 27, 80, 241, 726]

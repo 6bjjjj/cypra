@@ -1,0 +1,10 @@
+exit 7
+exit SystemExit('text') text
+exit SystemExit(7) 7
+exit SystemExit() None
+error no
+result 4
+result 5
+['SystemExit', 'SystemExit', 'SystemExit', 'ValueError', 'NoneType', 'NoneType']
+map 7
+the program goes on

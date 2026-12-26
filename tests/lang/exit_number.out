@@ -1,0 +1,6 @@
+exit 5
+thread is over False
+room is left
+finally
+last
+Exception ignored in atexit callback: SystemExit: 8

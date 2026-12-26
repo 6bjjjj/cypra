@@ -1,0 +1,5 @@
+<!doctype html>
+<html lang="{{ site.language }}"><head><meta charset="utf-8"><title>{% block title %}{{ site.name }}{% endblock %}</title><link rel="stylesheet" href="/static/main.css"></head>
+<body><nav>{% for n in site.nav %}<a href="{{ n.url }}">{{ n.name }}</a> {% endfor %}</nav>
+{% block main %}{% endblock %}
+</body></html>

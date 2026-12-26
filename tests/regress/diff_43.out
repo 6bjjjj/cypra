@@ -1,0 +1,8 @@
+exit 1
+diff_43.cyp:3:38: error: endless specialisation of 'f'
+ 3 | def f(x, n): return 0 if n == 0 else f((x, x), n - 1)
+                                          ^^^^^^^^^^^^^^^^
+  hint: annotate its parameter types
+diff_43.cyp:4:7: note: while checking f(int, int) for this call
+ 4 | print(f(1, 3))
+           ^^^^^^^

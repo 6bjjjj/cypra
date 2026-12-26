@@ -1,0 +1,8 @@
+exit 0
+after 1
+after 1
+not int
+after a
+9
+gen [100] []
+match 2

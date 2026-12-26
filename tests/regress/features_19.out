@@ -1,0 +1,8 @@
+exit 1
+features_19.cyp:20:17: error: data race: '__repr__', which runs here, changes an object that other threads can see inside a parallel loop
+ 20 |         s = str(cs)
+                      ^^
+  hint: write results to 'out[i]' at the loop index, accumulate numbers with '+=', or build new objects inside the loop
+features_19.cyp:19:5: note: the parallel loop is here
+ 19 |     parallel for i in range(300000):
+          ^^^^^^^^

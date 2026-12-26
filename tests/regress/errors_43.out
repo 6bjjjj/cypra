@@ -1,0 +1,7 @@
+exit 1
+<cypra>/std/math.cyp:65:9:
+    raise ValueError("math domain error")
+    ^
+ValueError: math domain error
+called from area (errors_43.cyp:9)
+called from <main> (errors_43.cyp:10)

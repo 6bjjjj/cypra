@@ -1,0 +1,8 @@
+exit 1
+par_alias.cyp:8:45: error: data race: 'ys' may lead to 'xs' while other iterations of this parallel loop change it
+ 8 |         parallel for i in range(4): xs[i] = ys[3 - i]
+                                                 ^^
+  hint: read from a copy, or write the results to a new list
+par_alias.cyp:8:9: note: the parallel loop is here
+ 8 |         parallel for i in range(4): xs[i] = ys[3 - i]
+             ^^^^^^^^

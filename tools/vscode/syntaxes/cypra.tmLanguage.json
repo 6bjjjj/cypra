@@ -1,0 +1,1403 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Cypra",
+  "scopeName": "source.cypra",
+  "fileTypes": [
+    "cyp"
+  ],
+  "patterns": [
+    {
+      "include": "#statement"
+    }
+  ],
+  "repository": {
+    "statement": {
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#decorator"
+        },
+        {
+          "include": "#function"
+        },
+        {
+          "include": "#class"
+        },
+        {
+          "include": "#statement-words"
+        },
+        {
+          "include": "#import"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "expression": {
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#constants"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#attribute"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#builtins"
+        },
+        {
+          "include": "#call"
+        },
+        {
+          "include": "#names"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "comment": {
+      "patterns": [
+        {
+          "begin": "(#)",
+          "end": "$",
+          "name": "comment.line.number-sign.cypra",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.definition.comment.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:TODO|FIXME|XXX|HACK|NOTE)(?![\\p{L}\\p{N}\\p{M}_])",
+              "name": "keyword.codetag.cypra"
+            }
+          ]
+        }
+      ]
+    },
+    "decorator": {
+      "match": "^\\s*(@)\\s*([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*(?:\\s*\\.\\s*[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)*)",
+      "captures": {
+        "1": {
+          "name": "punctuation.definition.decorator.cypra"
+        },
+        "2": {
+          "name": "entity.name.function.decorator.cypra"
+        }
+      }
+    },
+    "function": {
+      "patterns": [
+        {
+          "name": "meta.function.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])(def)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)\\s*(?=[\\(\\[])",
+          "end": "(?<=\\))|(?=:)|(?=#)",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.function.cypra"
+            },
+            "2": {
+              "name": "entity.name.function.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#type-parameters"
+            },
+            {
+              "include": "#parameters"
+            }
+          ]
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(def)(?![\\p{L}\\p{N}\\p{M}_])(?:\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*))?",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.cypra"
+            },
+            "2": {
+              "name": "entity.name.function.cypra"
+            }
+          }
+        }
+      ]
+    },
+    "type-parameters": {
+      "begin": "\\[",
+      "end": "\\]",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.type-parameters.begin.cypra"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.type-parameters.end.cypra"
+        }
+      },
+      "patterns": [
+        {
+          "match": "[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*",
+          "name": "entity.name.type.parameter.cypra"
+        },
+        {
+          "match": "[,:]",
+          "name": "punctuation.separator.cypra"
+        }
+      ]
+    },
+    "parameters": {
+      "name": "meta.function.parameters.cypra",
+      "begin": "\\(",
+      "end": "\\)",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.parameters.begin.cypra"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.parameters.end.cypra"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])self(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "variable.parameter.language.self.cypra"
+        },
+        {
+          "match": "[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*",
+          "name": "variable.parameter.cypra"
+        },
+        {
+          "begin": ":",
+          "end": "(?=[,)=])",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.separator.annotation.cypra"
+            }
+          },
+          "name": "meta.type.annotation.cypra",
+          "patterns": [
+            {
+              "include": "#groups"
+            },
+            {
+              "include": "#expression"
+            }
+          ]
+        },
+        {
+          "begin": "=",
+          "end": "(?=[,)])",
+          "beginCaptures": {
+            "0": {
+              "name": "keyword.operator.assignment.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#groups"
+            },
+            {
+              "include": "#expression"
+            }
+          ]
+        },
+        {
+          "match": "\\*",
+          "name": "keyword.operator.unpacking.cypra"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.parameters.cypra"
+        }
+      ]
+    },
+    "class": {
+      "patterns": [
+        {
+          "match": "^\\s*(class|struct|trait|enum)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.class.cypra"
+            },
+            "2": {
+              "name": "entity.name.type.class.cypra"
+            }
+          }
+        }
+      ]
+    },
+    "statement-words": {
+      "patterns": [
+        {
+          "match": "^\\s*(type)\\s+([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)\\s*(?=[=\\[])",
+          "captures": {
+            "1": {
+              "name": "storage.type.alias.cypra"
+            },
+            "2": {
+              "name": "entity.name.type.alias.cypra"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(test)\\s+(?=[\\\"'])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.test.cypra"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(match)(?![\\p{L}\\p{N}\\p{M}_])(?=.*:\\s*(?:#.*)?$)(?!\\s*[=.,:)])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.match.cypra"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(case)(?![\\p{L}\\p{N}\\p{M}_])(?=.*:)(?!\\s*[=.,:)])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.case.cypra"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(extern)\\s+(?=def|[\\\"'])",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.extern.cypra"
+            }
+          }
+        },
+        {
+          "match": "(?<=[\\\"'])\\s+(link)\\s+(?=[\\\"'])",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.link.cypra"
+            }
+          }
+        }
+      ]
+    },
+    "import": {
+      "patterns": [
+        {
+          "match": "^\\s*(from)\\s+([\\p{L}\\p{N}\\p{M}_.]+)\\s+(import)(?![\\p{L}\\p{N}\\p{M}_])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.cypra"
+            },
+            "2": {
+              "name": "entity.name.namespace.cypra"
+            },
+            "3": {
+              "name": "keyword.control.import.cypra"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(import)\\s+([\\p{L}\\p{N}\\p{M}_.]+)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.cypra"
+            },
+            "2": {
+              "name": "entity.name.namespace.cypra"
+            }
+          }
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.interpolated.triple.double.raw.interpolated.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:rf|fr))(\"\"\")",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\{\\{|\\}\\}",
+              "name": "constant.character.escape.brace.cypra"
+            },
+            {
+              "include": "#field-multi"
+            },
+            {
+              "match": "\\}",
+              "name": "invalid.illegal.brace.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.interpolated.triple.double.interpolated.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:f))(\"\"\")",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            },
+            {
+              "match": "\\{\\{|\\}\\}",
+              "name": "constant.character.escape.brace.cypra"
+            },
+            {
+              "include": "#field-multi"
+            },
+            {
+              "match": "\\}",
+              "name": "invalid.illegal.brace.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.double.raw.binary.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:rb|br))(\"\"\")",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.double.raw.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:r))(\"\"\")",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.double.binary.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:b))(\"\"\")",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.double.cypra",
+          "begin": "()(\"\"\")",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.interpolated.triple.single.raw.interpolated.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:rf|fr))(''')",
+          "end": "'''",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\{\\{|\\}\\}",
+              "name": "constant.character.escape.brace.cypra"
+            },
+            {
+              "include": "#field-multi"
+            },
+            {
+              "match": "\\}",
+              "name": "invalid.illegal.brace.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.interpolated.triple.single.interpolated.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:f))(''')",
+          "end": "'''",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            },
+            {
+              "match": "\\{\\{|\\}\\}",
+              "name": "constant.character.escape.brace.cypra"
+            },
+            {
+              "include": "#field-multi"
+            },
+            {
+              "match": "\\}",
+              "name": "invalid.illegal.brace.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.single.raw.binary.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:rb|br))(''')",
+          "end": "'''",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.single.raw.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:r))(''')",
+          "end": "'''",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.single.binary.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:b))(''')",
+          "end": "'''",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.single.cypra",
+          "begin": "()(''')",
+          "end": "'''",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.interpolated.double.raw.interpolated.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:rf|fr))(\")",
+          "end": "(\")|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\{\\{|\\}\\}",
+              "name": "constant.character.escape.brace.cypra"
+            },
+            {
+              "include": "#field"
+            },
+            {
+              "match": "\\}",
+              "name": "invalid.illegal.brace.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.interpolated.double.interpolated.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:f))(\")",
+          "end": "(\")|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            },
+            {
+              "match": "\\{\\{|\\}\\}",
+              "name": "constant.character.escape.brace.cypra"
+            },
+            {
+              "include": "#field"
+            },
+            {
+              "match": "\\}",
+              "name": "invalid.illegal.brace.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.raw.binary.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:rb|br))(\")",
+          "end": "(\")|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.raw.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:r))(\")",
+          "end": "(\")|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.binary.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:b))(\")",
+          "end": "(\")|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.cypra",
+          "begin": "()(\")",
+          "end": "(\")|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.interpolated.single.raw.interpolated.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:rf|fr))(')",
+          "end": "(')|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\{\\{|\\}\\}",
+              "name": "constant.character.escape.brace.cypra"
+            },
+            {
+              "include": "#field"
+            },
+            {
+              "match": "\\}",
+              "name": "invalid.illegal.brace.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.interpolated.single.interpolated.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:f))(')",
+          "end": "(')|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            },
+            {
+              "match": "\\{\\{|\\}\\}",
+              "name": "constant.character.escape.brace.cypra"
+            },
+            {
+              "include": "#field"
+            },
+            {
+              "match": "\\}",
+              "name": "invalid.illegal.brace.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.raw.binary.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:rb|br))(')",
+          "end": "(')|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.raw.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:r))(')",
+          "end": "(')|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.binary.cypra",
+          "begin": "(?<![\\p{L}\\p{N}\\p{M}_])((?i:b))(')",
+          "end": "(')|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.cypra",
+          "begin": "()(')",
+          "end": "(')|((?=$))",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.cypra"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "1": {
+              "name": "punctuation.definition.string.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "match": "\\\\(?:[ntr0abfve\\\\'\\\"]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|$)",
+              "name": "constant.character.escape.cypra"
+            },
+            {
+              "match": "\\\\.",
+              "name": "invalid.illegal.escape.cypra"
+            }
+          ]
+        }
+      ]
+    },
+    "field": {
+      "name": "meta.interpolation.cypra",
+      "contentName": "meta.embedded.expression.cypra",
+      "begin": "(\\{)",
+      "end": "(\\})|(?=$)",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.section.interpolation.begin.cypra"
+        }
+      },
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.section.interpolation.end.cypra"
+        }
+      },
+      "patterns": [
+        {
+          "match": "!([rs])(?=[:}])",
+          "name": "storage.type.conversion.cypra"
+        },
+        {
+          "match": "=(?=\\s*(?:![rs])?[:}])",
+          "name": "keyword.operator.debug.cypra"
+        },
+        {
+          "begin": ":(?!=)",
+          "end": "(?=\\})|(?=$)",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.separator.format.cypra"
+            }
+          },
+          "contentName": "constant.other.format.cypra",
+          "patterns": [
+            {
+              "include": "#field"
+            }
+          ]
+        },
+        {
+          "include": "#groups"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "field-multi": {
+      "name": "meta.interpolation.cypra",
+      "contentName": "meta.embedded.expression.cypra",
+      "begin": "(\\{)",
+      "end": "(\\})",
+      "beginCaptures": {
+        "1": {
+          "name": "punctuation.section.interpolation.begin.cypra"
+        }
+      },
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.section.interpolation.end.cypra"
+        }
+      },
+      "patterns": [
+        {
+          "match": "!([rs])(?=[:}])",
+          "name": "storage.type.conversion.cypra"
+        },
+        {
+          "match": "=(?=\\s*(?:![rs])?[:}])",
+          "name": "keyword.operator.debug.cypra"
+        },
+        {
+          "begin": ":(?!=)",
+          "end": "(?=\\})",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.separator.format.cypra"
+            }
+          },
+          "contentName": "constant.other.format.cypra",
+          "patterns": [
+            {
+              "include": "#field-multi"
+            }
+          ]
+        },
+        {
+          "include": "#groups"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "groups": {
+      "patterns": [
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.brackets.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.brackets.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#groups"
+            },
+            {
+              "include": "#expression"
+            }
+          ]
+        },
+        {
+          "begin": "\\[",
+          "end": "\\]",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.brackets.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.brackets.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#groups"
+            },
+            {
+              "include": "#expression"
+            }
+          ]
+        },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.brackets.begin.cypra"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.brackets.end.cypra"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#groups"
+            },
+            {
+              "include": "#expression"
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])0[xX][0-9A-Fa-f_]+(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "constant.numeric.hex.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])0[bB][01_]+(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "constant.numeric.binary.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])0[oO][0-7_]+(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "constant.numeric.octal.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:\\d[\\d_]*\\.(?!\\.|[\\p{L}_&&[^eE]])[\\d_]*|(?<!\\.)\\.\\d[\\d_]*|\\d[\\d_]*(?=[eE]))(?:[eE][+-]?\\d[\\d_]*)?(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "constant.numeric.float.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])\\d[\\d_]*(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "constant.numeric.integer.cypra"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:if|elif|else|for|while|break|continue|return|yield|try|except|finally|raise|with|as|pass|assert|del)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "keyword.control.flow.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:import|from)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "keyword.control.import.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:and|or|not|in|is)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "keyword.operator.logical.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:lambda)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "storage.type.function.lambda.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:def|class)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "storage.type.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:global|nonlocal)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "storage.modifier.declaration.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])parallel(?![\\p{L}\\p{N}\\p{M}_])(?=\\s+for(?![\\p{L}\\p{N}\\p{M}_])|\\s+\\[)",
+          "name": "keyword.control.parallel.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])spawn(?![\\p{L}\\p{N}\\p{M}_])(?=\\s+[\\p{L}_])",
+          "name": "keyword.control.spawn.cypra"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:True|False)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "constant.language.boolean.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:None)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "constant.language.none.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:self)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "variable.language.self.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:super)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "support.function.builtin.super.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:__name__|__file__|nullptr)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "variable.language.special.cypra"
+        },
+        {
+          "match": "\\.\\.\\.",
+          "name": "constant.other.ellipsis.cypra"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "match": "->",
+          "name": "keyword.operator.arrow.cypra"
+        },
+        {
+          "match": ":=|(?:\\*\\*|//|<<|>>|[+\\-*]%|[+\\-*/%&|^@])=|(?<![=!<>])=(?!=)",
+          "name": "keyword.operator.assignment.cypra"
+        },
+        {
+          "match": "==|!=|<=|>=|<(?!<)|>(?!>)",
+          "name": "keyword.operator.comparison.cypra"
+        },
+        {
+          "match": "\\?\\?|(?<=[\\p{L}\\p{N}_\\])}])[?!](?![=.])|(?<=[\\p{L}\\p{N}_\\])}])!(?=\\.)",
+          "name": "keyword.operator.optional.cypra"
+        },
+        {
+          "match": "\\*\\*|//|<<|>>|[+\\-*]%|[+\\-*/%@]",
+          "name": "keyword.operator.arithmetic.cypra"
+        },
+        {
+          "match": "[&|^~]",
+          "name": "keyword.operator.bitwise.cypra"
+        }
+      ]
+    },
+    "attribute": {
+      "patterns": [
+        {
+          "match": "(\\?\\.|\\.)\\s*([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)(?=\\s*\\()",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.cypra"
+            },
+            "2": {
+              "name": "entity.name.function.member.cypra"
+            }
+          }
+        },
+        {
+          "match": "(\\?\\.|\\.)\\s*([\\p{L}_][\\p{L}\\p{N}\\p{M}_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.cypra"
+            },
+            "2": {
+              "name": "variable.other.property.cypra"
+            }
+          }
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:int|float|bool|str|list|dict|set|tuple|bytes|i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|ptr|cstr|Iterator|Task|Channel|File)(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "support.type.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])fn(?=\\s*\\()",
+          "name": "support.type.function.cypra"
+        }
+      ]
+    },
+    "builtins": {
+      "match": "(?<![\\p{L}\\p{N}\\p{M}_])(?:print|eprint|input|len|range|enumerate|zip|map|filter|reversed|sorted|sum|min|max|any|all|abs|round|divmod|pow|ord|chr|hex|bin|oct|repr|isinstance|hash|id|next|iter|open|exit|quit|type)(?=\\s*\\()",
+      "name": "support.function.builtin.cypra"
+    },
+    "call": {
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])\\p{Lu}[\\p{L}\\p{N}\\p{M}_]*(?=\\s*\\()",
+          "name": "entity.name.type.class.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*(?=\\s*\\()",
+          "name": "entity.name.function.call.cypra"
+        }
+      ]
+    },
+    "names": {
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])\\p{Lu}[\\p{Lu}\\p{N}_]+(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "variable.other.constant.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])\\p{Lu}[\\p{L}\\p{N}\\p{M}_]*(?![\\p{L}\\p{N}\\p{M}_])",
+          "name": "entity.name.type.cypra"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}\\p{M}_])[\\p{L}_][\\p{L}\\p{N}\\p{M}_]*",
+          "name": "variable.other.cypra"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "match": ",",
+          "name": "punctuation.separator.comma.cypra"
+        },
+        {
+          "match": ":",
+          "name": "punctuation.separator.colon.cypra"
+        },
+        {
+          "match": ";",
+          "name": "punctuation.terminator.statement.cypra"
+        },
+        {
+          "match": "\\\\$",
+          "name": "constant.character.escape.line-continuation.cypra"
+        }
+      ]
+    }
+  }
+}

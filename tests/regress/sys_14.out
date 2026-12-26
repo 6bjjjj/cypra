@@ -1,0 +1,5 @@
+exit 1
+sys_14.cyp:7:18: error: 'E.A' is a variant of the enum E, not a type
+ 7 | if isinstance(e, E.A): print(e.n)
+                      ^^^
+  hint: test for it with match: case E.A: ... case _: ...

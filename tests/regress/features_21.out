@@ -1,0 +1,8 @@
+exit 1
+features_21.cyp:10:9: error: data race: changing an object that other threads can see inside a parallel loop
+ 10 |         ss[0].inc()
+              ^^^^^^^^^^^
+  hint: write results to 'out[i]' at the loop index, accumulate numbers with '+=', or build new objects inside the loop
+features_21.cyp:9:5: note: the parallel loop is here
+ 9 |     parallel for i in range(3000000):
+         ^^^^^^^^

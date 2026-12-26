@@ -1,0 +1,4 @@
+body { max-width: 42em; margin: 2em auto; padding: 0 1em; font: 1.05em/1.6 system-ui, sans-serif }
+nav a { margin-inline-end: 1em }
+pre { background: #f4f4f4; padding: 1em; overflow: auto }
+td, th { border: 1px solid #ccc; padding: .2em .6em }

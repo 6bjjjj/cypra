@@ -1,0 +1,16 @@
+exit 0
+0 0 True 0 n0 60000
+200 0.0 0.0 Color.Blue -5 (3, 4) 18446744073709551615 None True [1, 2, 3] -300 59908
+1 1000 False -1 n1 60001
+201 0.5 1.5 Color.Blue -5 (3, 4) 18446744073709551615 None True [1, 2, 3] -300 60910
+2 2000 True -2 n2 60002
+202 1.0 3.0 Color.Blue -5 (3, 4) 18446744073709551615 None True [1, 2, 3] -300 61912
+3 3000 False -3 n3 60003
+203 1.5 4.5 Color.Blue -5 (3, 4) 18446744073709551615 None True [1, 2, 3] -300 62914
+4 4000 True -4 n4 60004
+204 2.0 6.0 Color.Blue -5 (3, 4) 18446744073709551615 None True [1, 2, 3] -300 63916
+Last(a=255, b=3000, c=True, d=-3, name='n3', e=65535, f=254, g=1.5, h=4.5, color=Color.Green, i=-128, pair=(3, 4), j=18446744073709551615, maybe=77, k=False, grid=[1, 50, 3], l=32767)
+oops text
+2 again False oops again
+Generic[float](first=1, value=2.5, last=3) Generic[str](first=4, value='s', last=5) Generic[u8](first=6, value=7, last=8)
+101818 101818

@@ -1,0 +1,4 @@
+exit 0
+['a', 'b'] ['1', '2'] ['x', 'y'] ['z'] ['l']
+['obj']
+True False True True False True False -1 4

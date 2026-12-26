@@ -1,0 +1,234 @@
+exit 0
+null NoneType True
+  str: None
+  repr: None
+  bool: False
+  len: TypeError: object of type 'NoneType' has no len()
+  int: TypeError: expected an int, but this JSON value is null: null
+  float: TypeError: expected a float, but this JSON value is null: null
+  f-string: None
+  format: TypeError: unsupported format string passed to NoneType.__format__
+  [0]: TypeError: expected an array, but this JSON value is null: null
+  in: TypeError: argument of type 'NoneType' is not a container or iterable
+  +: TypeError: unsupported operand type(s) for +: 'NoneType' and 'NoneType'
+  + 1: TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'
+  * 2: TypeError: unsupported operand type(s) for *: 'NoneType' and 'int'
+  - 1: TypeError: unsupported operand type(s) for -: 'NoneType' and 'int'
+  dumps: null
+  equal: True False False False False False False False
+  < NoneType: TypeError: '<' not supported between instances of 'NoneType' and 'NoneType'
+  < bool: TypeError: '<' not supported between instances of 'NoneType' and 'bool'
+  < int: TypeError: '<' not supported between instances of 'NoneType' and 'int'
+  < float: TypeError: '<' not supported between instances of 'NoneType' and 'float'
+  < str: TypeError: '<' not supported between instances of 'NoneType' and 'str'
+  < list: TypeError: '<' not supported between instances of 'NoneType' and 'list'
+  < dict: TypeError: '<' not supported between instances of 'NoneType' and 'dict'
+  < bytes: TypeError: '<' not supported between instances of 'NoneType' and 'bytes'
+  <= itself: TypeError: '<=' not supported between instances of 'NoneType' and 'NoneType'
+  > itself: TypeError: '>' not supported between instances of 'NoneType' and 'NoneType'
+  >= itself: TypeError: '>=' not supported between instances of 'NoneType' and 'NoneType'
+  copy: -
+bool bool False
+  str: True
+  repr: True
+  bool: True
+  len: TypeError: object of type 'bool' has no len()
+  int: 1
+  float: 1.0
+  f-string: True
+  format:      1
+  [0]: TypeError: expected an array, but this JSON value is a bool: true
+  in: TypeError: argument of type 'bool' is not a container or iterable
+  +: 2
+  + 1: 2
+  * 2: 2
+  - 1: 0
+  dumps: true
+  equal: False True False False False False False False
+  < NoneType: TypeError: '<' not supported between instances of 'bool' and 'NoneType'
+  < bool: False
+  < int: True
+  < float: True
+  < str: TypeError: '<' not supported between instances of 'bool' and 'str'
+  < list: TypeError: '<' not supported between instances of 'bool' and 'list'
+  < dict: TypeError: '<' not supported between instances of 'bool' and 'dict'
+  < bytes: TypeError: '<' not supported between instances of 'bool' and 'bytes'
+  <= itself: True
+  > itself: False
+  >= itself: True
+  copy: -
+int int False
+  str: 7
+  repr: 7
+  bool: True
+  len: TypeError: object of type 'int' has no len()
+  int: 7
+  float: 7.0
+  f-string: 7
+  format:      7
+  [0]: TypeError: expected an array, but this JSON value is an int: 7
+  in: TypeError: argument of type 'int' is not a container or iterable
+  +: 14
+  + 1: 8
+  * 2: 14
+  - 1: 6
+  dumps: 7
+  equal: False False True False False False False False
+  < NoneType: TypeError: '<' not supported between instances of 'int' and 'NoneType'
+  < bool: False
+  < int: False
+  < float: False
+  < str: TypeError: '<' not supported between instances of 'int' and 'str'
+  < list: TypeError: '<' not supported between instances of 'int' and 'list'
+  < dict: TypeError: '<' not supported between instances of 'int' and 'dict'
+  < bytes: TypeError: '<' not supported between instances of 'int' and 'bytes'
+  <= itself: True
+  > itself: False
+  >= itself: True
+  copy: -
+float float False
+  str: 2.5
+  repr: 2.5
+  bool: True
+  len: TypeError: object of type 'float' has no len()
+  int: 2
+  float: 2.5
+  f-string: 2.5
+  format:    2.5
+  [0]: TypeError: expected an array, but this JSON value is a float: 2.5
+  in: TypeError: argument of type 'float' is not a container or iterable
+  +: 5.0
+  + 1: 3.5
+  * 2: 5.0
+  - 1: 1.5
+  dumps: 2.5
+  equal: False False False True False False False False
+  < NoneType: TypeError: '<' not supported between instances of 'float' and 'NoneType'
+  < bool: False
+  < int: True
+  < float: False
+  < str: TypeError: '<' not supported between instances of 'float' and 'str'
+  < list: TypeError: '<' not supported between instances of 'float' and 'list'
+  < dict: TypeError: '<' not supported between instances of 'float' and 'dict'
+  < bytes: TypeError: '<' not supported between instances of 'float' and 'bytes'
+  <= itself: True
+  > itself: False
+  >= itself: True
+  copy: -
+string str False
+  str: text
+  repr: 'text'
+  bool: True
+  len: 4
+  int: ValueError: invalid literal for int() with base 10: 'text'
+  float: ValueError: could not convert string to float: 'text'
+  f-string: text
+  format:   text
+  [0]: t
+  in: False
+  +: texttext
+  + 1: TypeError: can only concatenate str (not "int") to str
+  * 2: texttext
+  - 1: TypeError: unsupported operand type(s) for -: 'str' and 'int'
+  dumps: "text"
+  equal: False False False False True False False False
+  < NoneType: TypeError: '<' not supported between instances of 'str' and 'NoneType'
+  < bool: TypeError: '<' not supported between instances of 'str' and 'bool'
+  < int: TypeError: '<' not supported between instances of 'str' and 'int'
+  < float: TypeError: '<' not supported between instances of 'str' and 'float'
+  < str: False
+  < list: TypeError: '<' not supported between instances of 'str' and 'list'
+  < dict: TypeError: '<' not supported between instances of 'str' and 'dict'
+  < bytes: TypeError: '<' not supported between instances of 'str' and 'bytes'
+  <= itself: True
+  > itself: False
+  >= itself: True
+  copy: -
+array list False
+  str: [1, 'a']
+  repr: [1, 'a']
+  bool: True
+  len: 2
+  int: TypeError: expected an int, but this JSON value is an array: [2 items]
+  float: TypeError: expected a float, but this JSON value is an array: [2 items]
+  f-string: [1, 'a']
+  format: TypeError: unsupported format string passed to list.__format__
+  [0]: 1
+  in: True
+  +: [1, 'a', 1, 'a']
+  + 1: TypeError: can only concatenate list (not "int") to list
+  * 2: [1, 'a', 1, 'a']
+  - 1: TypeError: unsupported operand type(s) for -: 'list' and 'int'
+  dumps: [1, "a"]
+  equal: False False False False False True False False
+  < NoneType: TypeError: '<' not supported between instances of 'list' and 'NoneType'
+  < bool: TypeError: '<' not supported between instances of 'list' and 'bool'
+  < int: TypeError: '<' not supported between instances of 'list' and 'int'
+  < float: TypeError: '<' not supported between instances of 'list' and 'float'
+  < str: TypeError: '<' not supported between instances of 'list' and 'str'
+  < list: False
+  < dict: TypeError: '<' not supported between instances of 'list' and 'dict'
+  < bytes: TypeError: '<' not supported between instances of 'list' and 'bytes'
+  <= itself: True
+  > itself: False
+  >= itself: True
+  copy: True
+object dict False
+  str: {'k': 1}
+  repr: {'k': 1}
+  bool: True
+  len: 1
+  int: TypeError: expected an int, but this JSON value is an object: {1 keys}
+  float: TypeError: expected a float, but this JSON value is an object: {1 keys}
+  f-string: {'k': 1}
+  format: TypeError: unsupported format string passed to dict.__format__
+  [0]: TypeError: expected an array, but this JSON value is an object: {1 keys}
+  in: False
+  +: TypeError: unsupported operand type(s) for +: 'dict' and 'dict'
+  + 1: TypeError: unsupported operand type(s) for +: 'dict' and 'int'
+  * 2: TypeError: unsupported operand type(s) for *: 'dict' and 'int'
+  - 1: TypeError: unsupported operand type(s) for -: 'dict' and 'int'
+  dumps: {"k": 1}
+  equal: False False False False False False True False
+  < NoneType: TypeError: '<' not supported between instances of 'dict' and 'NoneType'
+  < bool: TypeError: '<' not supported between instances of 'dict' and 'bool'
+  < int: TypeError: '<' not supported between instances of 'dict' and 'int'
+  < float: TypeError: '<' not supported between instances of 'dict' and 'float'
+  < str: TypeError: '<' not supported between instances of 'dict' and 'str'
+  < list: TypeError: '<' not supported between instances of 'dict' and 'list'
+  < dict: TypeError: '<' not supported between instances of 'dict' and 'dict'
+  < bytes: TypeError: '<' not supported between instances of 'dict' and 'bytes'
+  <= itself: TypeError: '<=' not supported between instances of 'dict' and 'dict'
+  > itself: TypeError: '>' not supported between instances of 'dict' and 'dict'
+  >= itself: TypeError: '>=' not supported between instances of 'dict' and 'dict'
+  copy: True
+bytes bytes False
+  str: b'ab'
+  repr: b'ab'
+  bool: True
+  len: 2
+  int: TypeError: expected an int, but this JSON value is a bytes: b'...' of 2 bytes
+  float: TypeError: expected a float, but this JSON value is a bytes: b'...' of 2 bytes
+  f-string: b'ab'
+  format: TypeError: unsupported format string passed to bytes.__format__
+  [0]: 97
+  in: TypeError: expected bytes, but this JSON value is a string: "a"
+  +: b'abab'
+  + 1: TypeError: can't concat int to bytes
+  * 2: b'abab'
+  - 1: TypeError: unsupported operand type(s) for -: 'bytes' and 'int'
+  dumps: TypeError: Object of type bytes is not JSON serializable
+  equal: False False False False False False False True
+  < NoneType: TypeError: '<' not supported between instances of 'bytes' and 'NoneType'
+  < bool: TypeError: '<' not supported between instances of 'bytes' and 'bool'
+  < int: TypeError: '<' not supported between instances of 'bytes' and 'int'
+  < float: TypeError: '<' not supported between instances of 'bytes' and 'float'
+  < str: TypeError: '<' not supported between instances of 'bytes' and 'str'
+  < list: TypeError: '<' not supported between instances of 'bytes' and 'list'
+  < dict: TypeError: '<' not supported between instances of 'bytes' and 'dict'
+  < bytes: False
+  <= itself: True
+  > itself: False
+  >= itself: True
+  copy: -
+9 a [False, 2.5, 3]

@@ -1,0 +1,1351 @@
+<!doctype html>
+<html lang="en" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cypra Chess</title>
+<meta name="description" content="Play chess against Cypra, an engine written in the Cypra language">
+<meta name="theme-color" content="#e7ecea">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -.5 6 6'%3E%3Cpath fill='%231f7a80' d='M1 0h3v1H1zM0 1h1v3H0zM1 4h3v1H1z'/%3E%3C/svg%3E">
+<style>
+/* The board is a wall of Baghdad: buff brick and glazed turquoise tiles. Everything around it stays quiet. */
+
+:root {
+  --ground: #e7ecea;  --raised: #f5f8f6;  --line: #c6d0cd;
+  --ink: #14292e;     --ink-2: #4a5f63;
+  --accent: #1c656b;  --on-accent: #ffffff;
+  --danger: #a82934;
+  --brick: #e6d8b8;   --glaze: #4b9398;   --mortar: #a59673;
+  --gilt-1: #f0c04a;  --gilt-2: #cf9f35;
+  --ivory: #fcf9f1;   --basalt: #1d3239;
+  --display: "Palatino Linotype", Palatino, "URW Palladio L", "Book Antiqua", Georgia, serif;
+  --text: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --ground: #10262b;  --raised: #18333a;  --line: #2c4a51;
+  --ink: #e8efec;     --ink-2: #a3b7b7;
+  --accent: #6cc0c1;  --on-accent: #0c2126;
+  --danger: #f08a8a;
+  --brick: #d9caa7;   --glaze: #478d92;   --mortar: #7d714f;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 400 15px/1.6 var(--text); -webkit-tap-highlight-color: transparent; }
+button, select, input { font: inherit; color: inherit; }
+h1, h2, p, ol { margin: 0; padding: 0; }
+svg { display: block; }
+[hidden] { display: none !important; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- layout ---------- */
+
+.app {
+  --bar: 24px;
+  --size: round(down, min(100dvh - 140px, 100vw - 470px, 900px), 8px);
+  min-height: 100dvh; padding: 24px 32px;
+  display: grid; justify-content: center; align-content: center; column-gap: 48px;
+  grid-template-columns: auto minmax(300px, 352px);
+  grid-template-rows: auto auto minmax(132px, 1fr) auto auto auto;
+  grid-template-areas: "board head" "board status" "board moves" "board acts" "board foe" "board share";
+}
+.head   { grid-area: head; }
+.status { grid-area: status; }
+.play   { grid-area: board; }
+.moves  { grid-area: moves; }
+.acts   { grid-area: acts; }
+.foe    { grid-area: foe; }
+.share  { grid-area: share; }
+
+/* ---------- head and status ---------- */
+
+.head { display: flex; align-items: center; gap: 4px; }
+.mark { width: 115px; height: 35px; flex: none; fill: var(--accent); }
+.head h1 { flex: 1; display: flex; align-items: center; gap: 12px; font: 700 30px/42px var(--display); }
+.icon { width: 40px; height: 40px; padding: 9px; border: 0; border-radius: 8px; background: none; color: var(--ink-2); cursor: pointer; }
+.icon:hover { background: var(--raised); color: var(--ink); }
+.icon svg, .acts svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+.status { padding: 22px 0 18px; }
+.status h2 { font: 700 34px/1.2 var(--display); text-wrap: balance; }
+.status p { color: var(--ink-2); margin-top: 6px; min-height: 24px; }
+.status p + p { margin-top: 0; }
+#line { display: flex; gap: .35em; white-space: nowrap; }
+#line span { color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.link { border: 0; background: none; padding: 0; color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; cursor: pointer; }
+.link:hover { text-decoration-thickness: 2px; }
+
+/* The mark lights up along its strokes, in the order they are written, while the engine thinks. */
+@keyframes stroke { 0%, 45%, 100% { opacity: 1; } 12% { opacity: .15; } }
+.thinking .mark rect { animation: stroke 1.7s linear infinite; animation-delay: calc(var(--i) * 28ms); }
+
+/* ---------- board ---------- */
+
+.play { width: calc(var(--size) + var(--bar) + 10px); }
+.strip { height: 46px; display: flex; align-items: center; gap: 12px; }
+.strip b { font-weight: 600; }
+.strip .side { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--ink-2); margin-inline-end: -4px; }
+.strip .side.w { background: var(--ivory); }
+.strip .side.b { background: var(--basalt); }
+.taken { display: flex; align-items: center; }
+.taken svg { width: 21px; height: 21px; margin-inline-end: -7px; }
+.taken svg.gap { margin-inline-start: 7px; }
+.plus { color: var(--ink-2); font-size: 14px; font-variant-numeric: tabular-nums; }
+[data-theme="dark"] .taken .b { --edge: #9db3b3; }
+
+.table { display: flex; gap: 10px; }
+.board {
+  position: relative; width: var(--size); height: var(--size); flex: none;
+  border-radius: 3px; overflow: hidden; background: var(--mortar);
+  box-shadow: 0 0 0 5px var(--basalt), 0 18px 40px -18px rgb(8 28 33 / .55);
+  user-select: none; -webkit-user-select: none; touch-action: manipulation;
+}
+.cells { display: grid; grid-template: repeat(8, 1fr) / repeat(8, 1fr); width: 100%; height: 100%; }
+.row { display: contents; }
+.cell { position: relative; box-shadow: inset 0 0 0 .5px var(--mortar); background: var(--brick); outline: none; }
+.cell.dark { background: var(--glaze); background: linear-gradient(155deg, color-mix(in srgb, var(--glaze), white 9%), var(--glaze) 46%, color-mix(in srgb, var(--glaze), black 2%)); }
+.cell.last { background: var(--gilt-1); box-shadow: inset 0 0 0 calc(var(--size) / 240) #8a6212; }
+.cell.last.dark { background: var(--gilt-2); background: linear-gradient(155deg, color-mix(in srgb, var(--gilt-2), white 14%), var(--gilt-2) 50%); }
+.cell.own { cursor: grab; touch-action: none; }
+.cell.goal { cursor: pointer; }
+.cell.sel::before, .cell.over::before { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 calc(var(--size) / 160) var(--basalt); }
+.cell.sel::before { background: rgb(255 248 226 / .34); }
+.cell.goal::after { content: ""; position: absolute; inset: 37%; border-radius: 50%; background: rgb(8 28 33 / .78); }
+.cell.goal.full::after { inset: 4%; background: none; border: calc(var(--size) / 150) solid rgb(8 28 33 / .78); }
+.cell.check { background: radial-gradient(circle, #dd4a55 18%, #bd303c 45%, #a02530 100%); }
+.cell:focus-visible { outline: none; }
+.cell:focus-visible::before { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 3px var(--basalt), inset 0 0 0 6px #fff, inset 0 0 0 7px var(--basalt); }
+.cell i { position: absolute; font: 600 clamp(9px, calc(var(--size) / 58), 13px)/1 var(--text); color: #5a4c28; pointer-events: none; }
+.cell.dark i { color: #04141a; }
+.cell.last i { color: #2b2510; }
+.cell.check i { color: #fff; }
+.cell i.rank { left: 5%; top: 5%; }
+.cell i.file { right: 5%; bottom: 4%; }
+
+.pieces, .arrow { position: absolute; inset: 0; pointer-events: none; }
+.pc { --fill: var(--ivory); --edge: #1b2f34; --mark: #1b2f34; }
+.pc.b { --fill: var(--basalt); --edge: #0b171b; --mark: #c9dcd8; }
+.pieces .pc { position: absolute; left: 0; top: 0; width: 12.5%; height: 12.5%; transition: transform .19s cubic-bezier(.25, .7, .3, 1), opacity .15s; }
+.pieces.still .pc, .pc.held { transition: none; }
+.pc.held { z-index: 3; filter: drop-shadow(0 8px 6px rgb(8 28 33 / .35)); }
+.pc.gone { opacity: 0; }
+.arrow { width: 100%; height: 100%; fill: none; stroke: #b3303c; stroke-width: 1.6; stroke-linecap: round; }
+.arrow .edge { stroke: #fff8e2; stroke-width: 2.8; }
+
+.promo { position: absolute; z-index: 4; width: 12.5%; display: flex; flex-direction: column; background: var(--raised); border-radius: 4px; box-shadow: 0 6px 26px rgb(8 28 33 / .5); }
+.promo.up { flex-direction: column-reverse; }
+.promo button { aspect-ratio: 1; border: 0; padding: 4%; background: none; cursor: pointer; border-radius: 4px; }
+.promo button:hover, .promo button:focus-visible { background: var(--gilt-1); outline-offset: -3px; }
+
+.eval { position: relative; width: var(--bar); height: var(--size); flex: none; overflow: hidden; border-radius: 3px; background: var(--basalt); box-shadow: 0 0 0 1px var(--mortar); }
+.eval div { position: absolute; inset: auto 0 0 0; height: 50%; background: var(--ivory); transition: height .5s cubic-bezier(.3, .7, .2, 1); }
+.eval.flipped div { inset: 0 0 auto 0; }
+.eval::after { content: ""; position: absolute; inset: 50% 0 auto 0; height: 2px; margin-top: -1px; background: var(--gilt-2); }
+.eval span { position: absolute; inset-inline: 0; text-align: center; font: 600 10.5px/20px var(--text); font-variant-numeric: tabular-nums; z-index: 1; }
+.eval span.low { bottom: 0; }
+.eval span.high { top: 0; }
+.eval span.on-white { color: var(--basalt); }
+.eval span.on-black { color: var(--ivory); }
+
+/* ---------- moves ---------- */
+
+.moves { position: relative; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; }
+.scroll { flex: 1; position: relative; min-height: 0; }
+.scroll ol { position: absolute; inset: 0; overflow-y: auto; list-style: none; padding: 8px 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.scroll li { display: grid; grid-template-columns: 28px 1fr 1fr; column-gap: 4px; align-items: center; }
+.scroll li > span { color: var(--ink-2); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.scroll button { justify-self: start; border: 0; background: none; padding: 3px 10px; margin: 1px 0; text-align: start; border-radius: 5px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.scroll button:hover { background: var(--raised); }
+.scroll button[aria-current] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.empty { padding-top: 16px; color: var(--ink-2); max-width: 34ch; }
+.nav { display: flex; border-top: 1px solid var(--line); }
+.nav button { flex: 1; height: 38px; border: 0; background: none; color: var(--ink-2); cursor: pointer; display: grid; place-items: center; }
+.nav button:hover:not([aria-disabled="true"]) { color: var(--ink); background: var(--raised); }
+.nav svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+[aria-disabled="true"] { opacity: .38; cursor: default !important; }
+
+/* ---------- actions, opponent, share ---------- */
+
+.acts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding-top: 16px; }
+.btn { min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: none; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; }
+.btn:hover:not([aria-disabled="true"]) { background: var(--raised); border-color: var(--ink-2); }
+.btn.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn.main:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--accent), var(--ink) 18%); }
+.acts .wide { grid-column: 1 / -1; }
+
+.foe { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; padding-top: 18px; }
+.foe output { font-weight: 600; }
+.foe input { grid-column: 1 / -1; width: 100%; height: 28px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.foe select { padding: 6px 10px; border: 1px solid var(--ink-2); border-radius: 8px; background: var(--raised); min-height: 38px; }
+.share { display: flex; flex-wrap: wrap; gap: 4px 22px; padding-top: 16px; }
+.share .link { font-weight: 400; min-height: 28px; }
+
+/* ---------- dialogs ---------- */
+
+dialog { border: 0; padding: 28px; width: min(460px, 100vw - 32px); max-height: calc(100dvh - 32px); color: var(--ink); background: var(--raised); border-radius: 12px; box-shadow: 0 30px 80px -20px rgb(4 18 22 / .6); }
+dialog::backdrop { background: rgb(8 26 31 / .55); }
+dialog h2 { font: 700 38px/1.15 var(--display); }
+dialog p { color: var(--ink-2); margin-top: 4px; }
+.close { position: absolute; top: 16px; inset-inline-end: 16px; }
+.colours { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 20px; }
+.colours button { border: 1px solid var(--line); border-radius: 10px; padding: 14px 6px 12px; background: var(--ground); cursor: pointer; font-weight: 600; display: grid; justify-items: center; gap: 8px; }
+.colours button:hover { border-color: var(--accent); }
+.colours .stand { position: relative; width: min(64px, 100%); aspect-ratio: 1; border-radius: 3px; background: var(--glaze); }
+.colours .stand.brick { background: var(--brick); }
+.colours .stand.both { background: linear-gradient(90deg, var(--brick) 50%, var(--glaze) 50%); }
+.colours .stand svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.colours .stand.both svg:first-child { clip-path: inset(0 50% 0 0); }
+.colours .stand.both svg:last-child { clip-path: inset(0 0 0 50%); }
+.fen { margin-top: 20px; }
+.fen label { display: block; }
+.fen input { width: 100%; margin-top: 6px; height: 44px; padding: 0 12px; border: 1px solid var(--ink-2); border-radius: 8px; background: var(--ground); font: 14px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.fen input[aria-invalid="true"] { border-color: var(--danger); }
+.wrong { color: var(--danger) !important; min-height: 24px; }
+#curve { width: 100%; height: 92px; margin: 20px 0 4px; border-radius: 4px; background: var(--basalt); }
+#curve .area { fill: var(--ivory); }
+#curve .zero { stroke: var(--gilt-2); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.ends { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
+
+/* ---------- narrow screens ---------- */
+
+@media (max-width: 899px) and (orientation: portrait), (max-width: 759px) and (min-height: 521px), (max-width: 599px) {
+  .app {
+    --bar: 10px; --size: round(down, min(100vw - 40px, max(100dvh - 210px, 280px)), 8px);
+    padding: 10px 10px calc(20px + env(safe-area-inset-bottom)); align-content: start;
+    grid-template-columns: minmax(0, calc(var(--size) + var(--bar) + 10px)); grid-template-rows: none;
+    grid-template-areas: "head" "status" "board" "acts" "moves" "foe" "share";
+  }
+  .head h1 { font-size: 24px; line-height: 32px; gap: 9px; }
+  .mark { width: 92px; height: 28px; }
+  .status { padding: 6px 0 2px; }
+  .status h2 { font-size: 32px; }
+  .status p { margin-top: 0; font-size: 14px; }
+  #line { display: none; }
+  .strip { height: 38px; }
+  .eval span { display: none; }
+  .board { box-shadow: 0 0 0 3px var(--basalt); }
+  .moves { height: 230px; margin-top: 16px; }
+  .icon, .nav button { height: 44px; }
+  .icon { width: 44px; }
+  .share .link { min-height: 40px; }
+  dialog { padding: 20px 16px; }
+  dialog h2 { font-size: 32px; padding-inline-end: 44px; }
+  .close { top: 12px; inset-inline-end: 10px; }
+}
+/* A phone on its side: the board fills the height and stays while the rest scrolls. */
+@media (orientation: landscape) and (max-height: 520px) and (min-width: 600px) {
+  .app { --size: round(down, min(100dvh - 88px, 100vw - 380px), 8px); padding: 8px 16px; column-gap: 24px; grid-template-columns: auto minmax(260px, 352px); align-content: start; }
+  .play { position: sticky; top: 8px; align-self: start; }
+  .strip { height: 36px; }
+  .status { padding: 8px 0; }
+  .status h2 { font-size: 32px; }
+}
+@supports not (width: round(down, 9px, 8px)) {
+  .app { --size: min(100dvh - 140px, 100vw - 470px, 900px); }
+  @media (max-width: 899px) and (orientation: portrait), (max-width: 759px) and (min-height: 521px), (max-width: 599px) { .app { --size: min(100vw - 40px, max(100dvh - 210px, 280px)); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+/* The contrast modes of Windows take the backgrounds away, and with them the squares. */
+@media (forced-colors: active) { .play, .promo, .stand, #curve { forced-color-adjust: none; } .strip { forced-color-adjust: auto; } }
+</style>
+</head>
+<body>
+
+<!-- The pieces, drawn for this page. --fill, --edge and --mark come from the colour of the piece. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <g id="foot" style="fill:var(--fill);stroke:var(--edge);stroke-width:3.4;stroke-linejoin:round">
+      <path d="M29 78h42c5 0 8 3 8 7v5H21v-5c0-4 3-7 8-7z"/>
+    </g>
+  </defs>
+  <symbol id="p" viewBox="0 0 100 100">
+    <use href="#foot"/>
+    <g style="fill:var(--fill);stroke:var(--edge);stroke-width:3.4;stroke-linejoin:round">
+      <path d="M42 50c0 13-5 19-14 28h44c-9-9-14-15-14-28z"/>
+      <circle cx="50" cy="32" r="14.5"/>
+      <path d="M36 45.5h28a3.5 3.5 0 0 1 0 7H36a3.5 3.5 0 0 1 0-7z"/>
+    </g>
+    <path d="M31 78h38" style="stroke:var(--mark);stroke-width:2.4;stroke-linecap:round"/>
+  </symbol>
+  <symbol id="r" viewBox="0 0 100 100">
+    <use href="#foot"/>
+    <g style="fill:var(--fill);stroke:var(--edge);stroke-width:3.4;stroke-linejoin:round">
+      <path d="M36 42l-4 36h36l-4-36z"/>
+      <path d="M26 17h11.5v7.5h7V17h11v7.5h7V17H74v17l-8 9H34l-8-9z"/>
+    </g>
+    <path d="M34 42.5h32M32.5 71h35M31 78h38" style="stroke:var(--mark);stroke-width:2.4;stroke-linecap:round"/>
+  </symbol>
+  <symbol id="n" viewBox="0 0 100 100">
+    <use href="#foot"/>
+    <path style="fill:var(--fill);stroke:var(--edge);stroke-width:3.4;stroke-linejoin:round" d="M31 78c0-14 7-20 16-29-6 2-11 3-14 7-2 4-5 6-9 5-5-1-8-5-6-10l13-22c0-5 1-10 4-16l9 9c20 0 34 16 34 39 0 7-1 12-2 17z"/>
+    <g style="fill:none;stroke:var(--mark);stroke-width:2.6;stroke-linecap:round">
+      <path d="M52 29c12 5 18 16 18 32v9M31 78h42"/>
+      <path d="M23.5 52.5l2-2.5"/>
+    </g>
+    <circle cx="39.5" cy="34" r="2.9" style="fill:var(--mark)"/>
+  </symbol>
+  <symbol id="b" viewBox="0 0 100 100">
+    <use href="#foot"/>
+    <g style="fill:var(--fill);stroke:var(--edge);stroke-width:3.4;stroke-linejoin:round">
+      <path d="M42 62c0 8-5 11-13 16h42c-8-5-13-8-13-16z"/>
+      <circle cx="50" cy="15" r="5.5"/>
+      <path d="M50 20c11 8 18 17 18 26 0 8-7 12-18 12s-18-4-18-12c0-9 7-18 18-26z"/>
+      <path d="M36 57h28a3.5 3.5 0 0 1 0 7H36a3.5 3.5 0 0 1 0-7z"/>
+    </g>
+    <path d="M57 31L46 46M31 78h38" style="stroke:var(--mark);stroke-width:3;stroke-linecap:round"/>
+  </symbol>
+  <symbol id="q" viewBox="0 0 100 100">
+    <use href="#foot"/>
+    <g style="fill:var(--fill);stroke:var(--edge);stroke-width:3.4;stroke-linejoin:round">
+      <path d="M33 62c0 7-2 11-5 16h44c-3-5-5-9-5-16z"/>
+      <path d="M18 31l13 32h38l13-32-13 15-5-23-9 21-5-25-5 25-9-21-5 23z"/>
+      <circle cx="17" cy="28" r="4.8"/><circle cx="35" cy="20" r="4.8"/><circle cx="50" cy="16" r="4.8"/><circle cx="65" cy="20" r="4.8"/><circle cx="83" cy="28" r="4.8"/>
+    </g>
+    <path d="M32 63h36M31 78h38" style="stroke:var(--mark);stroke-width:2.4;stroke-linecap:round"/>
+  </symbol>
+  <symbol id="k" viewBox="0 0 100 100">
+    <use href="#foot"/>
+    <path d="M50 8v20M41 16h18" style="fill:none;stroke:var(--edge);stroke-width:8.5;stroke-linecap:round"/>
+    <path d="M50 8v20M41 16h18" style="fill:none;stroke:var(--fill);stroke-width:3;stroke-linecap:round"/>
+    <g style="fill:var(--fill);stroke:var(--edge);stroke-width:3.4;stroke-linejoin:round">
+      <path d="M32 64c0 6-1 9-4 14h44c-3-5-4-8-4-14z"/>
+      <path d="M50 35c6-10 31-10 31 7 0 11-9 16-12 23H31c-3-7-12-12-12-23 0-17 25-17 31-7z"/>
+      <path d="M50 24c5 4 7 8 7 13 0 6-3 12-7 18-4-6-7-12-7-18 0-5 2-9 7-13z"/>
+    </g>
+    <path d="M32 65h36M31 78h38" style="stroke:var(--mark);stroke-width:2.4;stroke-linecap:round"/>
+  </symbol>
+</svg>
+
+<main class="app" id="app">
+  <header class="head">
+    <h1><svg class="mark" id="mark" viewBox="0 0 23 7" role="img" aria-label="Cypra"></svg> Chess</h1>
+    <button class="icon" id="sound" type="button" aria-label="Sound"></button>
+    <button class="icon" id="theme" type="button" aria-label="Dark mode"></button>
+  </header>
+
+  <section class="status" aria-label="State of the game">
+    <h2 id="headline">One moment…</h2>
+    <p id="detail"></p>
+    <p id="line"></p>
+    <p class="sr" id="said" role="status"></p>
+  </section>
+
+  <section class="play" aria-label="Board">
+    <div class="strip" id="far"></div>
+    <div class="table">
+      <div class="board" id="board">
+        <div class="cells" id="cells" role="grid" aria-label="Chess board: move with the arrow keys and choose with Enter"></div>
+        <div class="pieces" id="pieces" aria-hidden="true"></div>
+        <svg class="arrow" id="arrow" viewBox="0 0 80 80" aria-hidden="true"></svg>
+      </div>
+      <div class="eval" id="eval" role="img"><div></div><span></span></div>
+    </div>
+    <div class="strip" id="near"></div>
+  </section>
+
+  <section class="moves" aria-label="Moves">
+    <div class="scroll"><p class="empty" id="empty">No moves yet. Drag a piece, or click it and then the square where it should go.</p><ol id="list"></ol></div>
+    <div class="nav">
+      <button type="button" id="first" aria-label="Start of the game"><svg viewBox="0 0 24 24"><path d="M18 5l-8 7 8 7M6 5v14"/></svg></button>
+      <button type="button" id="prev" aria-label="Previous move"><svg viewBox="0 0 24 24"><path d="M15 5l-8 7 8 7"/></svg></button>
+      <button type="button" id="next" aria-label="Next move"><svg viewBox="0 0 24 24"><path d="M9 5l8 7-8 7"/></svg></button>
+      <button type="button" id="last" aria-label="Last move"><svg viewBox="0 0 24 24"><path d="M6 5l8 7-8 7M18 5v14"/></svg></button>
+    </div>
+  </section>
+
+  <section class="acts" aria-label="Game controls">
+    <button class="btn" id="undo" type="button"><svg viewBox="0 0 24 24"><path d="M9 6l-5 5 5 5M4 11h10a6 6 0 0 1 6 6v1"/></svg>Undo</button>
+    <button class="btn" id="hint" type="button"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>Hint</button>
+    <button class="btn" id="flip" type="button"><svg viewBox="0 0 24 24"><path d="M8 20V5M4 9l4-4 4 4M16 4v15M12 15l4 4 4-4"/></svg>Flip</button>
+    <button class="btn wide" id="new" type="button">New game</button>
+  </section>
+
+  <section class="foe" aria-label="Strength of Cypra">
+    <label for="level">Level <output id="levelname" for="level"></output></label>
+    <select id="time" aria-label="Thinking time of Cypra for a move" autocomplete="off">
+      <option value="500">up to 0.5 s a move</option>
+      <option value="1000">up to 1 s a move</option>
+      <option value="3000">up to 3 s a move</option>
+      <option value="5000">up to 5 s a move</option>
+      <option value="10000">up to 10 s a move</option>
+    </select>
+    <input type="range" id="level" min="1" max="10" step="1" autocomplete="off">
+  </section>
+
+  <section class="share" aria-label="Share the game">
+    <button class="link" id="copypgn" type="button">Copy the game (PGN)</button>
+    <button class="link" id="copyfen" type="button">Copy the position (FEN)</button>
+    <button class="link" id="load" type="button">Start from a position</button>
+  </section>
+</main>
+
+<dialog id="newgame" aria-labelledby="newtitle">
+  <button class="icon close" type="button" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <h2 id="newtitle">Which colour do you play?</h2>
+  <p id="newnote">White begins.</p>
+  <div class="colours">
+    <button type="button" data-side="w"><span class="stand" id="standw"></span>White</button>
+    <button type="button" data-side="r"><span class="stand both" id="standr"></span>Random</button>
+    <button type="button" data-side="b"><span class="stand brick" id="standb"></span>Black</button>
+  </div>
+  <div class="fen">
+    <label for="fen">To start from another position, paste its FEN before you choose a colour:</label>
+    <input id="fen" type="text" maxlength="120" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="fenwrong">
+    <p class="wrong" id="fenwrong" role="alert"></p>
+  </div>
+</dialog>
+
+<dialog id="ending" aria-labelledby="endtitle">
+  <button class="icon close" type="button" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <h2 id="endtitle"></h2>
+  <p id="endreason"></p>
+  <svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="The evaluation in the course of the game"></svg>
+  <p id="endcount"></p>
+  <div class="ends">
+    <button class="btn main" type="button" id="again" autofocus>New game</button>
+    <button class="btn" type="button" data-close>Look at the moves</button>
+  </div>
+</dialog>
+
+<script id="logic">
+"use strict";
+// ---------------------------------------------------------------- the board as data, without the page
+// A board is a list of 64 letters as in FEN ("" for an empty square), from a8 to h1. The server knows the rules; the page only
+// has to carry out moves that the server has called legal.
+
+const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+
+const squareOf = name => (8 - Number(name[1])) * 8 + "abcdefgh".indexOf(name[0]);
+const nameOf = square => "abcdefgh"[square % 8] + (8 - (square >> 3));
+const isWhite = piece => piece !== "" && piece === piece.toUpperCase();
+
+function boardOf(fen) {
+  const board = [];
+  for (const c of fen.split(" ")[0]) {
+    if (c === "/") continue;
+    if (c >= "1" && c <= "8") for (let i = 0; i < Number(c); i++) board.push("");
+    else board.push(c);
+  }
+  return board;
+}
+
+// The board after a move like "e7e8q", and the captured piece ("" if there is none).
+function afterMove(board, uci) {
+  const from = squareOf(uci), to = squareOf(uci.slice(2)), piece = board[from], next = board.slice();
+  let taken = board[to];
+  next[from] = "";
+  next[to] = uci[4] ? (isWhite(piece) ? uci[4].toUpperCase() : uci[4]) : piece;
+  if (piece.toLowerCase() === "p" && from % 8 !== to % 8 && !taken) {              // en passant
+    const beside = (from & 56) + to % 8;
+    taken = board[beside];
+    next[beside] = "";
+  }
+  if (piece.toLowerCase() === "k" && Math.abs(from % 8 - to % 8) === 2) {          // castling
+    const row = from & 56, short = to % 8 === 6;
+    next[row + (short ? 5 : 3)] = next[row + (short ? 7 : 0)];
+    next[row + (short ? 7 : 0)] = "";
+  }
+  return { board: next, taken };
+}
+
+// All positions of a game: [{board, taken: all captured pieces so far}], one more than there are moves.
+function positionsOf(start, moves) {
+  const all = [{ board: boardOf(start || START), taken: [] }];
+  for (const uci of moves) all.push(stepFrom(all[all.length - 1], uci));
+  return all;
+}
+function stepFrom(position, uci) {
+  const { board, taken } = afterMove(position.board, uci);
+  return { board, taken: taken ? position.taken.concat(taken) : position.taken };
+}
+
+const material = board => board.reduce((sum, p) => p ? sum + (isWhite(p) ? 1 : -1) * VALUE[p.toLowerCase()] : sum, 0);
+
+// Who moves after `ply` moves
+const turnAt = (start, ply) => (((start || START).split(" ")[1] === "b") !== (ply % 2 === 1)) ? "b" : "w";
+
+// An evaluation is {cp, mate} from White's side. mate: moves to mate, negative when Black wins.
+const evalFrom = (answer, turn) => ({ cp: turn === "w" ? answer.score : -answer.score, mate: turn === "w" ? answer.mate : -answer.mate });
+function whiteShare(e) {
+  if (!e) return 50;
+  if (e.mate) return e.mate > 0 ? 100 : 0;
+  return 100 / (1 + Math.exp(-0.0037 * e.cp));
+}
+function evalText(e) {
+  if (!e) return "";
+  if (e.mate) return "#" + Math.abs(e.mate);
+  const pawns = Math.abs(e.cp) / 100;
+  return (e.cp > 4 ? "+" : e.cp < -4 ? "\u2212" : "") + (pawns < 10 ? pawns.toFixed(1) : Math.round(pawns));
+}
+
+// The game as PGN. info: {white, black, result, date, start}
+function pgnOf(san, info) {
+  const start = info.start || START, custom = start !== START, f = start.split(" ");
+  const tag = (name, value) => `[${name} "${String(value).replace(/[\\"]/g, "\\$&")}"]\n`;
+  let head = tag("Event", "Cypra chess") + tag("Site", "?") + tag("Date", info.date) + tag("Round", "-") +
+    tag("White", info.white) + tag("Black", info.black) + tag("Result", info.result);
+  if (custom) head += tag("SetUp", "1") + tag("FEN", start);
+  const words = [];
+  let black = f[1] === "b", n = Number(f[5]) || 1;
+  san.forEach((move, i) => {
+    if (!black) words.push(n + ".");
+    else if (i === 0) words.push(n + "...");
+    words.push(move);
+    if (black) n++;
+    black = !black;
+  });
+  words.push(info.result);
+  const lines = [""];
+  for (const word of words) {
+    const last = lines[lines.length - 1];
+    if (last && last.length + word.length + 1 > 79) lines.push(word);
+    else lines[lines.length - 1] = last ? last + " " + word : word;
+  }
+  return head + "\n" + lines.join("\n") + "\n";
+}
+
+// White's share of the game as the outline of an area in a box of 100 x 40; missing evaluations keep the last value.
+function curveOf(evals, count) {
+  let y = 20, path = "M0 40";
+  for (let i = 0; i <= count; i++) {
+    if (evals[i]) y = 40 - 0.4 * whiteShare(evals[i]);
+    path += `L${(count ? 100 * i / count : 0).toFixed(2)} ${y.toFixed(2)}`;
+  }
+  return path + (count ? "" : `L100 ${y.toFixed(2)}`) + "L100 40Z";
+}
+
+// 1234 -> "1,234", 4100000 -> "4.1 million"
+function countText(n) {
+  if (n < 10000) return n.toLocaleString("en-US");
+  if (n < 1e6) return Math.round(n / 1000) + " thousand";
+  return (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + " million";
+}
+const LEVELS = ["", "beginner", "learner", "amateur", "café player", "average", "experienced", "strong", "expert", "master", "full strength"];
+const PIECES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
+// "knight from g1 to f3, takes a pawn, check": a move for the ear. `position` is the one before the move.
+function moveInWords({ board }, uci, san) {
+  const piece = board[squareOf(uci)], { taken } = afterMove(board, uci);
+  const words = /^O-O-O/.test(san) ? "queenside castling" : /^O-O/.test(san) ? "kingside castling" : `${PIECES[piece.toLowerCase()]} from ${uci.slice(0, 2)} to ${uci.slice(2, 4)}`;
+  return words + (taken ? `, takes a ${PIECES[taken.toLowerCase()]}` : "") + (uci[4] ? `, becomes a ${PIECES[uci[4]]}` : "") + (/#$/.test(san) ? ", checkmate" : /\+$/.test(san) ? ", check" : "");
+}
+const pieceName = p => (isWhite(p) ? "white " : "black ") + PIECES[p.toLowerCase()];
+const REASONS = {
+  "checkmate": "Checkmate.",
+  "stalemate": "There is no legal move, and the king is not in check.",
+  "fifty moves": "Fifty moves without a capture or a move of a pawn.",
+  "repetition": "The same position came up three times.",
+  "insufficient material": "The pieces that are left are not enough for a checkmate.",
+};
+const movesText = n => n === 1 ? "1 move" : `${n} moves`;
+
+// What was saved in the browser, or null when it is damaged. Whether the moves are legal is up to the server.
+function readSaved(text) {
+  try {
+    const g = JSON.parse(text);
+    const good = g && typeof g.start === "string" && g.start.length <= 120 && Array.isArray(g.moves) && g.moves.length <= 2000 &&
+      g.moves.every(m => /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(m)) && (g.human === "w" || g.human === "b");
+    if (!good) return null;
+    const board = boardOf(g.start || START), n = g.moves.length;
+    if (board.length !== 64 || !board.every(p => p === "" || /^[prnbqk]$/i.test(p))) return null;
+    positionsOf(g.start, g.moves);
+    return {
+      start: g.start, moves: g.moves, human: g.human, flipped: g.flipped === true,
+      san: Array.isArray(g.san) && g.san.length === n && g.san.every(m => /^[\w=+#-]{2,10}$/.test(m)) ? g.san : [],
+      evals: Array.isArray(g.evals) ? g.evals.slice(0, n + 1).map(e => e && Number.isFinite(e.cp) && Number.isFinite(e.mate) ? { cp: e.cp, mate: e.mate } : null) : [],
+      date: typeof g.date === "string" && /^\d{4}\.\d\d\.\d\d$/.test(g.date) ? g.date : "",
+    };
+  } catch { return null; }
+}
+</script>
+<script id="page">
+"use strict";
+// ---------------------------------------------------------------- the page
+const $ = id => document.getElementById(id);
+const SVG = "http://www.w3.org/2000/svg";
+function el(name, attributes = {}, ...children) {
+  const e = document.createElement(name);
+  for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v);
+  e.append(...children);
+  return e;
+}
+function shape(name, attributes = {}, ...children) {
+  const e = document.createElementNS(SVG, name);
+  for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v);
+  e.append(...children);
+  return e;
+}
+const drawPiece = p => shape("svg", { class: "pc " + (isWhite(p) ? "w" : "b"), viewBox: "0 0 100 100" }, shape("use", { href: "#" + p.toLowerCase() }));
+const span = text => { const s = el("span"); s.textContent = text; return s; };
+
+// ---------- what is saved
+
+const store = {
+  get(key) { try { return localStorage.getItem("cypra-chess." + key); } catch { return null; } },
+  set(key, value) { try { localStorage.setItem("cypra-chess." + key, value); } catch { /* private window: the game lives as long as the page */ } },
+};
+const settings = {
+  level: Math.min(10, Math.max(1, Math.round(Number(store.get("level"))) || 4)),
+  ms: [500, 1000, 3000, 5000, 10000].includes(Number(store.get("ms"))) ? Number(store.get("ms")) : 1000,
+  sound: store.get("sound") !== "off",
+  theme: ["dark", "light"].includes(store.get("theme")) ? store.get("theme") : null,
+};
+const today = () => { const d = new Date(), two = n => String(n).padStart(2, "0"); return `${d.getFullYear()}.${two(d.getMonth() + 1)}.${two(d.getDate())}`; };
+const newGame = (human, start = "") => ({ start, moves: [], san: [], human, flipped: human === "b", evals: [], date: today() });
+
+let game = readSaved(store.get("game")) || newGame("w");      // san: the moves as the server writes them, or [] while they are not known
+let positions = positionsOf(game.start, game.moves);
+let info = null;                            // the last answer of /api/state, null while the page waits for it
+let search = null;                          // the last answer of /api/think for a move
+let hint = null;                            // {uci, san}
+let mode = "wait";                          // wait, play, think, hint, over, offline
+let view = null;                            // number of moves shown while looking back, null for the present
+let selected = -1, cursor = 52;             // a square; a place on the screen (0 is at the top left)
+let epoch = 0, abort = null;                // an answer to an older question is dropped
+let news = false;                           // the last move is new, so that the end of the game is worth a dialog
+let notice = "";                            // why there is a new game that nobody asked for
+
+const save = () => store.set("game", JSON.stringify(game));
+const shown = () => view === null ? game.moves.length : view;
+const canMove = () => view === null && info !== null && (mode === "play" || mode === "hint");
+const moveName = i => game.san[i] || game.moves[i];
+const place = square => game.flipped ? 63 - square : square;       // from a square to its place on the screen, and back
+
+// ---------- talking to the server
+
+// Waits `patience` milliseconds for the answer. The error has the status of the answer if there was one.
+async function ask(path, body, signal, patience = 15000) {
+  const stop = new AbortController(), give = () => stop.abort(), timer = setTimeout(give, patience);
+  if (signal) signal.aborted ? give() : signal.addEventListener("abort", give);
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: stop.signal });
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data) throw Object.assign(new Error(data ? data.error : "no answer"), { status: r.status });
+    return data;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", give);
+  }
+}
+const question = extra => ({ start: game.start, moves: game.moves, ...extra });
+const think = (limits, signal) => ask("/api/think", question(limits), signal, limits.ms + 15000);
+const pause = ms => new Promise(done => setTimeout(done, ms));
+
+// Brings the page in step with the game: asks for the legal moves, and for the move of the engine when it is its turn.
+async function advance() {
+  const run = ++epoch;
+  if (abort) abort.abort();
+  const signal = (abort = new AbortController()).signal;
+  info = hint = null;
+  selected = -1;
+  mode = "wait";
+  render();
+  try {
+    for (;;) {
+      const n = game.moves.length;
+      const state = await ask("/api/state", question(), signal);
+      if (run !== epoch) return;
+      info = state;
+      game.san = state.san;
+      if (state.result !== "*") {
+        mode = "over";
+        game.evals[n] = { cp: 0, mate: state.reason !== "checkmate" ? 0 : state.turn === "w" ? -1 : 1 };
+        save();
+        render();
+        if (news) announceEnd(run);
+        return;
+      }
+      save();
+      if (state.turn === game.human) {
+        mode = "play";
+        render();
+        assess(run, signal);
+        return;
+      }
+      mode = "think";
+      render();
+      const began = performance.now(), { ms, level } = settings;
+      const answer = await think({ ms, level }, signal);
+      await pause(Math.max(0, 420 - (performance.now() - began)));            // let the last move arrive first
+      if (run !== epoch) return;
+      search = answer;
+      // Only the full strength judges a position as it is, and a move from the opening book (depth 0) comes without a judgement.
+      if (answer.depth && level === 10) game.evals[n] = game.evals[n + 1] = evalFrom(answer, state.turn);
+      const words = moveInWords(positions[n], answer.move, answer.san);
+      playMove(answer.move, answer.san);
+      say("Cypra played: " + words);
+    }
+  } catch (e) {
+    if (run !== epoch) return;
+    if (e.status === 400 && (game.start || game.moves.length)) {              // the saved game is not one that the server accepts
+      begin("w", "");
+      notice = "The saved game was damaged, so a new game has begun.";
+      say(notice);
+      return;
+    }
+    mode = "offline";
+    render();
+    say("The connection to Cypra is lost.");
+  }
+}
+
+// The engine at full strength looks at the position for a moment, so that the evaluation is honest at every level.
+async function assess(run, signal) {
+  const n = game.moves.length;
+  if (game.evals[n]) return;
+  const answer = await think({ ms: 250, level: 10, book: false }, signal).catch(() => null);
+  if (run !== epoch || !answer) return;
+  game.evals[n] = evalFrom(answer, info.turn);
+  save();
+  renderEval();
+}
+
+async function giveHint() {
+  if (mode !== "play" || view !== null) return;
+  const run = epoch;
+  selected = -1;
+  mode = "hint";
+  render();
+  const answer = await think({ ms: Math.max(1000, Math.min(settings.ms, 3000)), level: 10 }, abort.signal).catch(() => null);
+  if (run !== epoch) return;
+  mode = answer ? "play" : "offline";
+  if (answer && answer.move) {
+    hint = { uci: answer.move, san: answer.san };
+    say("Cypra suggests: " + moveInWords(positions[game.moves.length], answer.move, answer.san));
+  } else say("The connection to Cypra is lost.");
+  render();
+}
+
+// ---------- changes of the game
+
+function playMove(uci, name) {
+  positions.push(stepFrom(positions[positions.length - 1], uci));
+  const taken = positions[positions.length - 1].taken.length > positions[positions.length - 2].taken.length;
+  game.san = game.moves.map((_, i) => moveName(i)).concat(name);
+  game.moves.push(uci);
+  info = hint = view = null;
+  selected = -1;
+  news = true;
+  notice = "";
+  save();
+  sound(/#$/.test(name) ? "end" : /\+$/.test(name) ? "check" : taken ? "take" : "move");
+  mode = "wait";
+  render();
+}
+
+function humanMove(uci) {
+  const at = canMove() ? info.legal.indexOf(uci) : -1;
+  if (at < 0) return;
+  playMove(uci, info.legal_san[at]);
+  advance();
+}
+
+function undo() {
+  if (!canUndo()) return;
+  let n = game.moves.length;
+  do n--; while (n >= 0 && turnAt(game.start, n) !== game.human);
+  game.moves.length = n;
+  game.evals.length = Math.min(game.evals.length, n + 1);
+  game.san.length = Math.min(game.san.length, n);
+  positions.length = n + 1;
+  view = search = null;
+  news = false;
+  save();
+  say("Move taken back. It is your turn.");
+  advance();
+}
+const canUndo = () => game.moves.length > (turnAt(game.start, 0) === game.human ? 0 : 1);
+
+function begin(human, start) {
+  game = newGame(human, start);
+  positions = positionsOf(start, []);
+  view = search = null;
+  news = false;
+  notice = "";
+  save();
+  say(`New game. You are ${human === "w" ? "White" : "Black"}.`);
+  advance();
+}
+
+function look(ply) {
+  const n = game.moves.length, to = Math.max(0, Math.min(n, ply));
+  view = to === n ? null : to;
+  selected = -1;
+  render();
+}
+
+// ---------- drawing
+
+const cells = [];                           // the 64 places of the screen
+let drawn = [];                             // [{piece, square, element}] on the board now
+
+function buildBoard() {
+  for (let r = 0; r < 8; r++) {
+    const row = el("div", { class: "row", role: "row" });
+    for (let c = 0; c < 8; c++) {
+      const cell = el("div", { class: "cell", role: "gridcell", tabindex: "-1" });
+      if (c === 0) cell.append(el("i", { class: "rank", "aria-hidden": "true" }));
+      if (r === 7) cell.append(el("i", { class: "file", "aria-hidden": "true" }));
+      cells.push(cell);
+      row.append(cell);
+    }
+    $("cells").append(row);
+  }
+}
+
+function setPlace(element, square) {
+  const p = place(square);
+  element.style.transform = `translate(${p % 8 * 100}%, ${(p >> 3) * 100}%)`;
+}
+
+// Moves the drawn pieces to a new position: a piece that stands still stays, the others go to the nearest place that needs one.
+function renderPieces(board) {
+  const open = [], left = [], next = [];
+  for (const d of drawn) (board[d.square] === d.piece ? next : left).push(d);
+  const kept = new Set(next.map(d => d.square));
+  board.forEach((piece, square) => { if (piece && !kept.has(square)) open.push({ piece, square }); });
+  for (const o of open) {
+    let best = -1, distance = Infinity;
+    left.forEach((d, i) => {
+      const far = Math.hypot((d.square & 7) - (o.square & 7), (d.square >> 3) - (o.square >> 3));
+      if (d.piece === o.piece && far < distance) { best = i; distance = far; }
+    });
+    const d = best >= 0 ? left.splice(best, 1)[0] : { piece: o.piece, element: drawPiece(o.piece) };
+    if (best < 0) $("pieces").append(d.element);
+    d.square = o.square;
+    next.push(d);
+  }
+  for (const d of left) {
+    d.element.classList.add("gone");
+    setTimeout(() => d.element.remove(), 160);
+  }
+  drawn = next;
+  if (drag && !(canMove() && drawn.some(d => d.element === drag.element && d.square === drag.square))) letGo();      // the game has changed under the hand
+  for (const d of drawn) if (!drag || !drag.moved || d.element !== drag.element) setPlace(d.element, d.square);
+}
+
+const targets = square => square < 0 || !canMove() ? [] : info.legal.filter(m => m.startsWith(nameOf(square)));
+
+function renderBoard() {
+  const at = shown(), { board } = positions[at], last = at > 0 ? game.moves[at - 1] : "";
+  const goals = new Set(targets(selected).map(m => squareOf(m.slice(2))));
+  const movable = canMove() ? new Set(info.legal.map(m => squareOf(m))) : new Set();
+  const checked = at > 0 ? /[+#]$/.test(moveName(at - 1)) : info !== null && game.moves.length === 0 && info.check;
+  const king = checked ? board.indexOf(turnAt(game.start, at) === "w" ? "K" : "k") : -1;
+  cells.forEach((cell, p) => {
+    const square = place(p), piece = board[square], name = nameOf(square);
+    const on = (flag, name) => cell.classList.toggle(name, flag);
+    on(((p >> 3) + p) % 2 === 1, "dark");
+    on(last !== "" && (squareOf(last) === square || squareOf(last.slice(2)) === square), "last");
+    on(selected === square, "sel");
+    on(goals.has(square), "goal");
+    on(goals.has(square) && piece !== "", "full");
+    on(movable.has(square), "own");
+    on(square === king, "check");
+    cell.tabIndex = p === cursor ? 0 : -1;
+    cell.setAttribute("aria-label", name + (piece ? ", " + pieceName(piece) : "") + (square === king ? ", check" : "") + (goals.has(square) ? ", possible move" : ""));
+    cell.setAttribute("aria-selected", String(selected === square));
+    for (const mark of cell.children) mark.textContent = mark.className === "rank" ? name[1] : name[0];
+  });
+  renderPieces(board);
+  $("arrow").replaceChildren();
+  if (hint && view === null) {
+    const [a, b] = [place(squareOf(hint.uci)), place(squareOf(hint.uci.slice(2)))];
+    const x1 = a % 8 * 10 + 5, y1 = (a >> 3) * 10 + 5, x2 = b % 8 * 10 + 5, y2 = (b >> 3) * 10 + 5;
+    const length = Math.hypot(x2 - x1, y2 - y1), ux = (x2 - x1) / length, uy = (y2 - y1) / length;
+    const tx = x2 - ux * 1.5, ty = y2 - uy * 1.5;
+    const d = `M${x1 + ux * 3} ${y1 + uy * 3}L${tx} ${ty}M${tx - ux * 3.2 - uy * 2.4} ${ty - uy * 3.2 + ux * 2.4}L${tx} ${ty}L${tx - ux * 3.2 + uy * 2.4} ${ty - uy * 3.2 - ux * 2.4}`;
+    $("arrow").append(shape("path", { d, class: "edge" }), shape("path", { d }));
+  }
+}
+
+function renderStrip(strip, side) {
+  const { board, taken } = positions[shown()], more = material(board) * (side === "w" ? 1 : -1);
+  const won = taken.filter(p => isWhite(p) !== (side === "w")).sort((a, b) => VALUE[a.toLowerCase()] - VALUE[b.toLowerCase()] || (a < b ? 1 : -1));
+  const box = el("span", { class: "taken" });
+  if (won.length) { box.setAttribute("role", "img"); box.setAttribute("aria-label", "Captured: " + won.map(p => PIECES[p.toLowerCase()]).join(", ")); }
+  won.forEach((p, i) => {
+    const drawing = drawPiece(p);
+    if (i > 0 && won[i - 1] !== p) drawing.classList.add("gap");
+    box.append(drawing);
+  });
+  const name = el("b");
+  name.textContent = side === game.human ? "You" : "Cypra";
+  strip.replaceChildren(el("span", { class: "side " + side }), name);
+  if (won.length) strip.append(box);
+  if (more > 0) { const plus = span("+" + more); plus.classList.add("plus"); strip.append(plus); }
+}
+
+function renderEval() {
+  let at = shown();
+  while (at > 0 && !game.evals[at]) at--;                       // until there is a new one, the last evaluation stays
+  const e = game.evals[at], share = whiteShare(e), up = share >= 50, bar = $("eval"), [fill, text] = bar.children;
+  bar.classList.toggle("flipped", game.flipped);
+  fill.style.height = share + "%";
+  text.textContent = mode === "over" && view === null ? "" : evalText(e);
+  text.className = (up !== game.flipped ? "low" : "high") + (up ? " on-white" : " on-black");
+  bar.setAttribute("aria-label", !e ? "No evaluation yet" : e.mate ? `${e.mate > 0 ? "White" : "Black"} mates in ${movesText(Math.abs(e.mate))}`
+    : `Evaluation of the position: ${evalText(e)} for White`);
+}
+
+// The number that books give to the move after `ply` moves
+function moveNumber(ply) {
+  const f = (game.start || START).split(" ");
+  return (Number(f[5]) || 1) + ((ply + (f[1] === "b" ? 1 : 0)) >> 1);
+}
+
+let listed = { start: "", names: [] };       // what the list of moves shows
+function renderMoves() {
+  const list = $("list"), offset = turnAt(game.start, 0) === "b" ? 1 : 0, names = game.moves.map((_, i) => moveName(i));
+  let same = 0;                             // so many entries stay as they are, and with them the focus
+  if (listed.start === game.start) while (same < names.length && listed.names[same] === names[same]) same++;
+  for (const button of [...list.querySelectorAll("button")].slice(same).reverse()) {
+    const row = button.parentElement;
+    button.remove();
+    if (!row.querySelector("button")) row.remove();
+  }
+  listed = { start: game.start, names };
+  for (let i = same; i < names.length; i++) {
+    const column = (i + offset) % 2;
+    if (column === 0 || i === 0) list.append(el("li", {}, span(moveNumber(i) + "."), ...(column === 1 ? [el("span")] : [])));
+    const label = `${names[i]}, ${column === 0 ? "White" : "Black"}: ${moveInWords(positions[i], game.moves[i], names[i])}`;
+    list.lastElementChild.append(el("button", { type: "button", "data-ply": i + 1, "aria-label": label }, names[i]));
+  }
+  $("empty").hidden = names.length > 0;
+  const at = String(shown());
+  for (const button of list.querySelectorAll("button")) {
+    const here = button.dataset.ply === at;
+    if (here && !button.hasAttribute("aria-current")) {
+      button.setAttribute("aria-current", "true");
+      const top = button.parentElement.offsetTop, height = button.offsetHeight;
+      if (top < list.scrollTop + 8 || top + height > list.scrollTop + list.clientHeight - 8) list.scrollTop = top - list.clientHeight / 2;
+    } else if (!here) button.removeAttribute("aria-current");
+  }
+  if (at === "0") list.scrollTop = 0;
+}
+
+function headline() {
+  if (mode === "offline") return "Connection lost";
+  if (view !== null) return view === 0 ? "Start of the game" : `Move ${moveNumber(view - 1)}, ${moveName(view - 1)}`;
+  switch (mode) {
+    case "wait": return $("headline").textContent;
+    case "think": return "Cypra is thinking…";
+    case "hint": return "Looking for a move…";
+    case "over": return info.result === "1/2-1/2" ? "Draw" : (info.result === "1-0") === (game.human === "w") ? "You beat Cypra" : "Cypra wins";
+  }
+  if (hint) return "Try this move";
+  return info.check ? "Check! Your move" : "Your move";
+}
+
+function renderStatus() {
+  const title = headline();
+  if ($("headline").textContent !== title) $("headline").textContent = title;
+  const detail = $("detail"), line = $("line");
+  const link = (text, action) => { const b = el("button", { class: "link", type: "button" }, text); b.addEventListener("click", action); return b; };
+  line.replaceChildren();
+  if (mode === "offline") detail.replaceChildren("Make sure that the server is running. ", link("Try again", () => { advance(); refocus(); }));
+  else if (view !== null) detail.replaceChildren(link("Back to the current position", () => { look(Infinity); refocus(); }));
+  else if (mode === "over") detail.replaceChildren(REASONS[info.reason] || "");
+  else if (hint) detail.replaceChildren("Cypra suggests ", span(hint.san), ". The decision is yours.");
+  else if (search && search.move) {
+    detail.replaceChildren(!search.depth ? "Cypra answered from its opening book." : search.ms < 5 ? `Depth ${search.depth}` + (search.nodes > 10 ? `, ${countText(search.nodes)} positions.` : ".")
+      : `Depth ${search.depth}, ${countText(search.nps)} positions per second.`);
+    // What the engine expects after the moves that have been played since, if they are the expected ones
+    const since = turnAt(game.start, game.moves.length) === game.human ? 1 : 2, met = search.pv.slice(0, since).join() === game.san.slice(-since).join();
+    const rest = met ? search.pv.slice(since, 7) : [];
+    if (rest.length) line.replaceChildren("Expects ", span(rest.join(" ")));
+  } else detail.replaceChildren(notice ? notice : game.moves.length ? "" : game.human === "w" ? "You are White, and White begins." : "You are Black, and Cypra begins.");
+}
+
+function render() {
+  $("app").classList.toggle("thinking", mode === "think" || mode === "hint");
+  renderBoard();
+  renderStrip($("far"), game.flipped ? "w" : "b");
+  renderStrip($("near"), game.flipped ? "b" : "w");
+  renderEval();
+  renderMoves();
+  renderStatus();
+  const at = shown(), n = game.moves.length;
+  // Not `disabled`: that would take the focus away from somebody who works with the keyboard.
+  const enable = (id, yes) => $(id).setAttribute("aria-disabled", String(!yes));
+  enable("first", at > 0); enable("prev", at > 0);
+  enable("next", at < n); enable("last", at < n);
+  enable("undo", canUndo());
+  enable("hint", mode === "play" && view === null);
+  $("new").classList.toggle("main", mode === "over");
+  if (selected < 0 || !canMove()) closePromotion();
+}
+
+// For people who cannot see the page
+function say(text) {
+  $("said").textContent = text;
+}
+// The element that had the focus is gone: go on from the board.
+function refocus() {
+  if (document.activeElement === document.body || !document.activeElement) cells[cursor].focus({ preventScroll: true });
+}
+
+function announceEnd(run) {
+  const title = headline(), n = game.moves.length, reason = REASONS[info.reason] || "";
+  say(`${title}. ${reason}`);
+  if (info.reason !== "checkmate") sound("end");
+  $("endtitle").textContent = title;
+  $("endreason").textContent = reason;
+  $("endcount").textContent = `The game took ${movesText(Math.ceil(n / 2))}.` + (n > 3 ? " The chart shows who was ahead: White from below, Black from above." : "");
+  $("curve").replaceChildren(shape("path", { class: "area", d: curveOf(game.evals, n) }), shape("path", { class: "zero", d: "M0 20H100" }));
+  $("curve").style.display = n > 3 ? "" : "none";
+  setTimeout(() => { if (run === epoch && !$("ending").open && !$("newgame").open) $("ending").showModal(); }, 650);
+}
+
+// ---------- moving pieces: with the mouse, a finger or the keyboard
+
+let drag = null;                            // {square, element, x, y, moved, again, id}
+
+// The dragged piece goes back to where the game has it.
+function letGo() {
+  if (!drag) return;
+  const { element } = drag, d = drawn.find(d => d.element === element);
+  drag = null;
+  for (const cell of cells) cell.classList.remove("over");
+  element.classList.remove("held");
+  if (d) setPlace(element, d.square);
+}
+
+function tryMove(square) {
+  const moves = targets(selected).filter(m => squareOf(m.slice(2)) === square);
+  if (!moves.length) return false;
+  if (moves.length === 1) humanMove(moves[0]);
+  else askPromotion(square, moves);
+  return true;
+}
+function select(square) {
+  selected = square;
+  if (square < 0) hint = null;
+  render();
+}
+// A click or the Enter key on a square
+function choose(square) {
+  if (selected >= 0 && square !== selected && tryMove(square)) return;
+  select(square !== selected && targets(square).length ? square : -1);
+}
+
+function askPromotion(square, moves) {
+  closePromotion();
+  const p = place(square), top = p >> 3 === 0, box = el("div", { class: "promo" + (top ? "" : " up"), role: "group", "aria-label": "Choose the piece that the pawn becomes" });
+  box.style.left = p % 8 * 12.5 + "%";
+  box.style[top ? "top" : "bottom"] = "0";
+  for (const kind of "qnrb") {
+    const uci = moves.find(m => m[4] === kind);
+    if (!uci) continue;
+    const button = el("button", { type: "button", "aria-label": PIECES[kind] }, drawPiece(game.human === "w" ? kind.toUpperCase() : kind));
+    let pressed = false;                    // else it is still the tap that brought the pawn here
+    button.addEventListener("pointerdown", () => { pressed = true; });
+    button.addEventListener("click", e => {
+      if (e.detail > 0 && !pressed) return;
+      closePromotion();
+      humanMove(uci);
+    });
+    box.append(button);
+  }
+  box.addEventListener("keydown", e => {
+    const all = [...box.children], step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    e.stopPropagation();
+    if (e.key === "Escape") select(-1);
+    if (step) { e.preventDefault(); all[(all.indexOf(document.activeElement) + (top ? step : -step) + all.length) % all.length].focus(); }
+  });
+  $("board").append(box);
+  box.firstChild.focus({ preventScroll: true });
+}
+function closePromotion() {
+  const box = $("board").querySelector(".promo");
+  if (!box) return;
+  box.remove();
+  refocus();
+}
+
+function placeAt(e) {
+  const box = $("cells").getBoundingClientRect(), c = Math.floor((e.clientX - box.left) / box.width * 8), r = Math.floor((e.clientY - box.top) / box.height * 8);
+  return c >= 0 && c < 8 && r >= 0 && r < 8 ? r * 8 + c : -1;
+}
+
+function listenToBoard() {
+  const area = $("cells");
+  area.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || drag && e.pointerId !== drag.id) return;
+    letGo();
+    const p = placeAt(e);
+    if (p < 0) return;
+    wake();
+    const open = $("board").querySelector(".promo") !== null;
+    closePromotion();
+    if (view !== null) { look(Infinity); return; }
+    const square = place(p);
+    cursor = p;
+    if (open) { select(-1); return; }
+    if (selected >= 0 && square !== selected && tryMove(square)) return;
+    if (!targets(square).length) { select(-1); return; }
+    const again = selected === square;
+    if (!again) select(square);
+    drag = { square, element: drawn.find(d => d.square === square).element, x: e.clientX, y: e.clientY, moved: false, again, id: e.pointerId };
+    area.setPointerCapture(e.pointerId);
+  });
+  area.addEventListener("pointermove", e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return;
+    drag.moved = true;
+    const box = area.getBoundingClientRect(), size = box.width / 8, over = placeAt(e);
+    drag.element.classList.add("held");
+    drag.element.style.transform = `translate(${e.clientX - box.left - size / 2}px, ${e.clientY - box.top - size / 2}px)`;
+    cells.forEach((cell, p) => cell.classList.toggle("over", p === over && cell.classList.contains("goal")));
+  });
+  area.addEventListener("pointerup", e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const { element, square, moved, again } = drag, p = placeAt(e);
+    if (moved && p >= 0 && place(p) !== square) {
+      // It is already where it belongs: no second way from the old square.
+      drag = null;
+      for (const cell of cells) cell.classList.remove("over");
+      cursor = p;
+      if (!tryMove(place(p))) setPlace(element, square);
+      element.getBoundingClientRect();
+      element.classList.remove("held");
+      return;
+    }
+    letGo();
+    if (!moved && again) select(-1);
+  });
+  for (const lost of ["pointercancel", "lostpointercapture"]) area.addEventListener(lost, e => { if (drag && e.pointerId === drag.id) letGo(); });
+  area.addEventListener("contextmenu", e => e.preventDefault());
+  const press = () => view !== null ? look(Infinity) : canMove() && choose(place(cursor));
+  // A click without a pointer comes from a screen reader.
+  area.addEventListener("click", e => { const p = cells.indexOf(e.target.closest(".cell")); if (e.detail === 0 && p >= 0) { cursor = p; press(); } });
+  area.addEventListener("focusin", e => { const p = cells.indexOf(e.target); if (p >= 0) { cells[cursor].tabIndex = -1; cursor = p; cells[p].tabIndex = 0; } });
+  area.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const step = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Home: [0, -7], End: [0, 7] }[e.key];
+    if (step) {
+      const r = Math.min(7, Math.max(0, (cursor >> 3) + step[0])), c = Math.min(7, Math.max(0, cursor % 8 + step[1]));
+      cells[r * 8 + c].focus();
+    } else if (e.key === "Enter" || e.key === " ") {
+      if (!e.repeat) { wake(); press(); }
+    } else if (e.key === "Escape") select(-1);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+}
+
+// ---------- sound, made on the spot
+
+let audio = null;
+function wake() {
+  if (!settings.sound) return;
+  try {
+    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === "suspended") audio.resume();
+  } catch { audio = null; }
+}
+function knock(at, pitch, loud) {           // wood on stone: a short burst of noise and a low tone
+  const t = audio.currentTime + at, length = Math.floor(audio.sampleRate * 0.05), noise = audio.createBuffer(1, length, audio.sampleRate), data = noise.getChannelData(0);
+  for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / length) ** 4;
+  const source = audio.createBufferSource(), filter = audio.createBiquadFilter(), volume = audio.createGain();
+  source.buffer = noise;
+  filter.type = "bandpass"; filter.frequency.value = pitch * 6; filter.Q.value = 0.9;
+  volume.gain.value = loud;
+  source.connect(filter).connect(volume).connect(audio.destination);
+  source.start(t);
+  tone(at, pitch, 0.09, loud * 0.6);
+}
+function tone(at, pitch, length, loud) {
+  const t = audio.currentTime + at, wave = audio.createOscillator(), volume = audio.createGain();
+  wave.frequency.value = pitch;
+  volume.gain.setValueAtTime(loud, t);
+  volume.gain.exponentialRampToValueAtTime(0.0008, t + length);
+  wave.connect(volume).connect(audio.destination);
+  wave.start(t);
+  wave.stop(t + length);
+}
+function sound(kind) {
+  if (!settings.sound || !audio || audio.state !== "running") return;
+  if (kind === "end") [262, 330, 392].forEach((pitch, i) => tone(0.1 + i * 0.13, pitch, 0.9, 0.16));
+  knock(0, kind === "take" ? 150 : 190, 0.5);
+  if (kind === "take") knock(0.055, 230, 0.35);
+  if (kind === "check") tone(0.07, 660, 0.25, 0.12);
+}
+
+// ---------- buttons and dialogs
+
+const ICONS = {
+  on: "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11",
+  off: "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5",
+  sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4",
+  moon: "M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z",
+};
+const icon = name => shape("svg", { viewBox: "0 0 24 24" }, shape("path", { d: ICONS[name] }));
+
+const system = matchMedia("(prefers-color-scheme: dark)");
+function applySettings() {
+  const dark = settings.theme ? settings.theme === "dark" : system.matches;
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.querySelector('meta[name="theme-color"]').content = dark ? "#10262b" : "#e7ecea";
+  $("theme").replaceChildren(icon(dark ? "sun" : "moon"));
+  $("theme").setAttribute("aria-pressed", String(dark));
+  $("sound").replaceChildren(icon(settings.sound ? "on" : "off"));
+  $("sound").setAttribute("aria-pressed", String(settings.sound));
+  $("level").value = settings.level;
+  $("level").setAttribute("aria-valuetext", LEVELS[settings.level]);
+  $("levelname").textContent = `${settings.level}, ${LEVELS[settings.level]}`;
+  $("time").value = settings.ms;
+}
+function change(name, value) { settings[name] = value; store.set(name, name === "sound" ? (value ? "on" : "off") : value); applySettings(); }
+
+// Shows a word on a button for a moment
+function flash(button, text) {
+  const label = button.dataset.label || button.textContent;
+  button.dataset.label = label;
+  button.textContent = text;
+  say(text);
+  clearTimeout(button.timer);
+  button.timer = setTimeout(() => { button.textContent = label; }, 1600);
+}
+async function copy(button, text) {
+  let done = true;
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const box = el("textarea", { class: "sr" }), before = document.activeElement;
+    box.value = text;
+    document.body.append(box);
+    box.select();
+    done = document.execCommand("copy");
+    box.remove();
+    if (before) before.focus({ preventScroll: true });
+  }
+  flash(button, done ? "Copied" : "The browser does not allow copying");
+}
+
+function openNewGame(withPosition) {
+  if ($("newgame").open) return;
+  $("newnote").textContent = "White begins." + (game.moves.length && mode !== "over" ? " The current game ends when you choose." : "");
+  $("fen").value = "";
+  fenWrong("");
+  $("newgame").showModal();
+  (withPosition === true ? $("fen") : $("newgame").querySelector("[data-side]")).focus();
+}
+let choice = 0;                             // the last colour that was chosen counts, and none after the dialog was closed
+function fenWrong(text) {
+  $("fenwrong").textContent = text;
+  if (text) { $("fen").setAttribute("aria-invalid", "true"); $("fen").focus(); } else $("fen").removeAttribute("aria-invalid");
+}
+// The position in the dialog as the server writes it, "" for the usual start, null when it cannot be played or the player has gone on.
+async function readFen() {
+  const mine = ++choice, text = $("fen").value.replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "").trim().replace(/\s+/g, " ");
+  if (!text) return "";
+  let wrong = "", state = null;
+  try { state = await ask("/api/state", { start: text, moves: [] }); }
+  catch (e) { wrong = e.status === 400 ? "This is not a valid position. Make sure that you copied the whole FEN." : "The server does not answer now. Try again."; }
+  if (mine !== choice) return null;
+  if (state && state.result !== "*") wrong = "The game is over in this position: " + REASONS[state.reason];
+  if (wrong) { fenWrong(wrong); return null; }
+  return state.fen === START ? "" : state.fen;
+}
+async function chooseSide(side) {
+  const start = await readFen();
+  if (start === null) return;
+  $("newgame").close();
+  begin(side === "r" ? (Math.random() < 0.5 ? "w" : "b") : side, start);
+}
+
+function listenToButtons() {
+  $("new").addEventListener("click", openNewGame);
+  $("load").addEventListener("click", () => openNewGame(true));
+  $("again").addEventListener("click", () => { $("ending").close(); openNewGame(); });
+  for (const b of document.querySelectorAll("[data-side]")) b.addEventListener("click", () => { wake(); chooseSide(b.dataset.side); });
+  for (const b of document.querySelectorAll("[data-close]")) b.addEventListener("click", () => b.closest("dialog").close());
+  // A click beside a dialog closes it, but not the second click of the two that opened it, and not the end of a selection of text.
+  for (const d of document.querySelectorAll("dialog")) {
+    const beside = e => { const r = d.getBoundingClientRect(); return e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); };
+    let pressed = false;
+    d.addEventListener("pointerdown", e => { pressed = beside(e); });
+    d.addEventListener("click", e => { if (pressed && beside(e) && e.detail < 2) d.close(); pressed = false; });
+  }
+  $("newgame").addEventListener("close", () => { choice++; });
+  $("fen").addEventListener("input", () => { choice++; fenWrong(""); });
+  $("fen").addEventListener("keydown", async e => { if (e.key === "Enter" && await readFen() !== null) $("newgame").querySelector("[data-side]").focus(); });
+  $("undo").addEventListener("click", undo);
+  $("hint").addEventListener("click", giveHint);
+  $("flip").addEventListener("click", () => {
+    letGo();
+    closePromotion();
+    $("pieces").classList.add("still");
+    game.flipped = !game.flipped;
+    save();
+    render();
+    $("pieces").getBoundingClientRect();
+    $("pieces").classList.remove("still");
+  });
+  $("first").addEventListener("click", () => look(0));
+  $("prev").addEventListener("click", () => look(shown() - 1));
+  $("next").addEventListener("click", () => look(shown() + 1));
+  $("last").addEventListener("click", () => look(Infinity));
+  $("list").addEventListener("click", e => { const b = e.target.closest("button"); if (b) look(Number(b.dataset.ply)); });
+  $("level").addEventListener("input", () => change("level", Number($("level").value)));
+  $("time").addEventListener("change", () => change("ms", Number($("time").value)));
+  $("sound").addEventListener("click", () => { change("sound", !settings.sound); wake(); sound("move"); });
+  $("theme").addEventListener("click", () => change("theme", document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+  system.addEventListener("change", applySettings);
+  const silent = "The server does not answer";
+  $("copyfen").addEventListener("click", async e => {
+    const button = e.currentTarget, state = view === null && info || await ask("/api/state", { start: game.start, moves: game.moves.slice(0, shown()) }).catch(() => null);
+    state ? copy(button, state.fen) : flash(button, silent);
+  });
+  $("copypgn").addEventListener("click", e => {
+    if (game.san.length < game.moves.length) return flash(e.currentTarget, silent);
+    const engine = `Cypra (level ${settings.level})`, white = game.human === "w";
+    copy(e.currentTarget, pgnOf(game.san, { start: game.start, date: game.date || today(), white: white ? "Player" : engine, black: white ? engine : "Player", result: info ? info.result : "*" }));
+  });
+  document.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.target.closest("input, select, textarea") || document.querySelector("dialog[open]")) return;
+    if (e.key === "Escape" && selected >= 0) select(-1);
+    const to = { ArrowLeft: shown() - 1, ArrowRight: shown() + 1, Home: 0, End: Infinity }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    look(to);
+  });
+  // A phone that wakes up finds the server again by itself.
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && mode === "offline") advance(); });
+}
+
+// The name of the engine in square tiles, as glazed bricks spell words on a wall. The tiles come in the order in which a hand would write the letters.
+function drawMark() {
+  const tiles = "3,0 2,0 1,0 0,1 0,2 0,3 1,4 2,4 3,4 5,1 5,2 5,3 6,4 7,4 8,1 8,2 8,3 8,4 8,5 7,6 6,6 5,6 10,1 10,2 10,3 10,4 10,5 10,6 11,1 12,1 13,2 13,3 12,4 11,4 " +
+    "15,1 15,2 15,3 15,4 16,1 17,1 21,1 20,1 19,2 19,3 20,4 21,4 22,1 22,2 22,3 22,4";
+  tiles.split(" ").forEach((tile, i) => {
+    const [x, y] = tile.split(",").map(Number), r = shape("rect", { x: x + 0.04, y: y + 0.04, width: 0.92, height: 0.92 });
+    r.style.setProperty("--i", i);
+    $("mark").append(r);
+  });
+}
+
+function start() {
+  drawMark();
+  buildBoard();
+  $("standw").append(drawPiece("K"));
+  $("standr").append(drawPiece("K"), drawPiece("k"));
+  $("standb").append(drawPiece("k"));
+  applySettings();
+  listenToBoard();
+  listenToButtons();
+  $("pieces").classList.add("still");
+  advance();
+  $("pieces").getBoundingClientRect();
+  $("pieces").classList.remove("still");
+}
+start();
+</script>
+</body>
+</html>

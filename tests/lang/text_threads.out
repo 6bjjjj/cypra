@@ -1,0 +1,26 @@
+exit 0
+0 0 2 True
+1 1 4 True
+7 7 16 True
+8 16 34 True
+9 9 20 True
+14 28 58 True
+15 15 32 True
+16 32 66 True
+17 17 36 True
+40 80 162 True
+5000 10000 20002 True
+None text! e text that is longer than a few words!
+the first note some text that is longer than a few words {'some text that is longer than a few words': 'that is longer than '}
+the first note (seen) some text that is longer than a few words and more {'some text that is longer than a few words': 'that is longer than ', 'who': 'the other thread', 'title of the note': 'the first note (seen)'} e first note (seen)
+still missing here
+the first note (seen)! e first note (seen) the first note (seen)! (seen)
+['dot:1', 'nothing', 'some text that is longer than a few words:2']
+50 012345678901234 0123456789012345 0123456789012345678901234567890123456789012345678 True
+none '' 'x' none 'some text that is longer than a few words' 'ome text that is' 'ome text that i' 
+400
+not possible with this
+not possible with a much longer description of it
+True ABABAB3ababab3 ABABABABABABABABABABABABABABABABABABABABAB1999ababababababababababababababababababababab1999
+2071857
+'number 77 of the hundred'

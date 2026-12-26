@@ -1,0 +1,6 @@
+exit 1
+1.0
+docs_12.cyp:6:7:
+    print(math.asin(2), math.exp(1000), math.fmod(1, 0), math.sqrt(-1))
+          ^
+ValueError: math domain error (in asin())

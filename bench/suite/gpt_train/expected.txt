@@ -1,0 +1,16 @@
+811264 weights, 1115394 characters, 65 kinds
+step     1  loss 4.3785
+step     2  loss 4.4303
+step     3  loss 4.3475
+step     4  loss 4.3038
+step     5  loss 4.3130
+step     6  loss 4.2401
+step     7  loss 4.2280
+step     8  loss 4.1338
+step     9  loss 4.1056
+step    10  loss 4.0507
+step    11  loss 4.0149
+step    12  loss 3.8326
+step    13  loss 3.8962
+step    14  loss 3.7972
+step    15  loss 3.6631

@@ -1,0 +1,3 @@
+exit 0
+Vec[bool](xs=[False, True]) Vec[bool](xs=[True, False]) Vec[bool](xs=[False, True]) Vec[bool](xs=[False, True]) Vec[bool](xs=[True, True])
+1 x

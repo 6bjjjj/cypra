@@ -1,0 +1,5 @@
+exit 1
+features_11c.cyp:4:5: error: 'g' can reach its end without returning a value
+ 4 | def g(c: C?, k: int) -> str:
+         ^
+  hint: every path must return str (or raise)

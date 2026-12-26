@@ -1,0 +1,11 @@
+exit 1
+sys_01.cyp:12:7: error: spawned code calls a function value, which may be 'note', and that uses the global variable 'log'
+ 12 | ts = [spawn work(wrap(note)) for _ in range(4)]
+            ^^^^^
+  hint: pass the data as an argument instead of using a global
+sys_01.cyp:10:29: note: the function value is called here
+ 10 |     for i in range(300000): g(i)
+                                  ^^^^
+sys_01.cyp:7:13: note: the global is used here
+ 7 | def note(): log.append("x" * 10)
+                 ^^^

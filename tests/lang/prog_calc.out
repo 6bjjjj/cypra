@@ -1,0 +1,11 @@
+exit 0
+1 + 2 * 3 => 7.0
+x = 2 ^ 3 ^ 2 => 512.0
+x / 4 - -1 => 129.0
+max(1, x, sum(1,2,3) * 2) => 512.0
+(1 + 2) * pi => 9.424769999999999
+1 / 0 => ZeroDivisionError float division by zero
+y + 1 => KeyError 'y'
+2 $ 3 => parse error at 2 unexpected '$'
+(1 => parse error at 3 expected ) but got Tok.End
+Node.Bin('*', Node.Var('a'), Node.Bin('+', Node.Var('b'), Node.Const(1.0)))

@@ -1,0 +1,5 @@
+exit 1
+features_07b.cyp:8:15: error: this value may be None, so '.v' is not safe
+ 8 |         print(x.v)
+                   ^^^
+  hint: check 'if x is not None:' first, or use 'x?.v' or 'x!.v'

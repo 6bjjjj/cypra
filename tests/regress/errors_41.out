@@ -1,0 +1,5 @@
+exit 1
+errors_41.cyp:3:8: error: this assert is always true: it checks a tuple
+ 3 | assert (1 == 2, "one is not two")
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: remove the parentheses: assert condition, "message"

@@ -1,0 +1,8 @@
+exit 1
+features_13a.cyp:11:39:
+    def size(self) -> int: return len(self.items)
+                                      ^
+AttributeError: 'B' object has no attribute 'items'
+called from A.__init__ (features_13a.cyp:5)
+called from B.__init__ (features_13a.cyp:9)
+called from <main> (features_13a.cyp:12)

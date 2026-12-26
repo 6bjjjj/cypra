@@ -1,0 +1,7 @@
+exit 1
+choose_first.cyp:6:13:
+    out[k] = a[i]
+    ^
+IndexError: list assignment index out of range (index 6, length 6)
+called from main (choose_first.cyp:15)
+called from <main> (choose_first.cyp:17)

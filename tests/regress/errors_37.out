@@ -1,0 +1,5 @@
+exit 1
+errors_37.cyp:6:2: error: indentation mixes tabs and spaces
+ 6 |  return x
+      ^
+  hint: use 4 spaces per level everywhere

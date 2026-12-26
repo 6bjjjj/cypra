@@ -1,0 +1,8 @@
+exit 1
+errors_07.cyp:6:11: error: 'x' may be used before it is assigned
+ 6 |     print(x + "!")
+               ^
+  hint: assign it on every path, for example before the 'if' or loop
+errors_07.cyp:5:20: note: it is assigned here
+ 5 |     if 0 < n < len(x := "abc"): pass
+                        ^

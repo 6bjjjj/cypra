@@ -1,0 +1,6 @@
+exit 0
+579.5
+[Body(at=Point(x=1.5, y=2.0), id=3, on=True), Body(at=Point(x=4.5, y=5.0), id=6, on=False)]
+14
+1679.5 3
+16 8 1 16 8

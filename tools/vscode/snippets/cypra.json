@@ -1,0 +1,34 @@
+{
+  "Function": { "prefix": "def", "body": ["def ${1:name}(${2:x: int})${3: -> int}:", "\t${0:return x}"], "description": "Function" },
+  "Main function": { "prefix": "main", "body": ["def main():", "\t${0:print(\"Hello\")}"], "description": "main() runs when this file is started" },
+  "Class": {
+    "prefix": "class",
+    "body": ["class ${1:Name}:", "\t${2:field}: ${3:int}", "", "\tdef ${4:method}(self)${5: -> int}:", "\t\t${0:return self.${2:field}}"],
+    "description": "Class with a generated constructor"
+  },
+  "Class with __init__": {
+    "prefix": "classinit",
+    "body": ["class ${1:Name}:", "\tdef __init__(self, ${2:x: int}):", "\t\tself.${3:x} = ${3:x}$0"],
+    "description": "Class with its own constructor"
+  },
+  "Struct": { "prefix": "struct", "body": ["struct ${1:Name}:", "\t${2:x}: ${3:float}$0"], "description": "Value type" },
+  "Enum": { "prefix": "enum", "body": ["enum ${1:Name}:", "\t${2:First}(${3:value: int})", "\t${4:Second}$0"], "description": "Tagged union" },
+  "Trait": { "prefix": "trait", "body": ["trait ${1:Name}:", "\tdef ${2:method}(self)${3: -> int}$0"], "description": "Interface" },
+  "Match": {
+    "prefix": "match",
+    "body": ["match ${1:value}:", "\tcase ${2:pattern}: ${3:pass}", "\tcase _: ${0:pass}"],
+    "description": "Pattern matching"
+  },
+  "If": { "prefix": "if", "body": ["if ${1:condition}:", "\t${0:pass}"], "description": "if" },
+  "If / else": { "prefix": "ifelse", "body": ["if ${1:condition}:", "\t${2:pass}", "else:", "\t${0:pass}"], "description": "if / else" },
+  "For": { "prefix": "for", "body": ["for ${1:x} in ${2:xs}:", "\t${0:pass}"], "description": "Loop over the elements" },
+  "For range": { "prefix": "fori", "body": ["for ${1:i} in range(${2:n}):", "\t${0:pass}"], "description": "Loop over numbers" },
+  "Parallel for": { "prefix": "parallel", "body": ["parallel for ${1:i} in range(${2:n}):", "\t${0:pass}"], "description": "Loop on all cores" },
+  "While": { "prefix": "while", "body": ["while ${1:condition}:", "\t${0:pass}"], "description": "while" },
+  "Try": { "prefix": "try", "body": ["try:", "\t${1:pass}", "except ${2:ValueError} as ${3:e}:", "\t${0:print(${3:e})}"], "description": "try / except" },
+  "With open": { "prefix": "with", "body": ["with open(${1:path}) as ${2:f}:", "\t${0:text = ${2:f}.read()}"], "description": "Open a file" },
+  "Test": { "prefix": "test", "body": ["test \"${1:name}\":", "\tassert ${0:True}"], "description": "Block run by 'cypra test'" },
+  "Lambda": { "prefix": "lambda", "body": "lambda ${1:x}: ${0:x}", "description": "Anonymous function" },
+  "List comprehension": { "prefix": "lc", "body": "[${1:x} for ${2:x} in ${3:xs}]$0", "description": "List comprehension" },
+  "Extern": { "prefix": "extern", "body": "extern ${1:\"${2:math.h}\" }def ${3:cbrt}(${4:x: float}) -> ${0:float}", "description": "C function" }
+}

@@ -1,0 +1,10 @@
+target/
+build/
+__pycache__/
+*.exe
+*.dll
+*.pdb
+*.o
+*.obj
+*.pyc
+public.json

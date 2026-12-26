@@ -1,0 +1,4 @@
+exit 1
+features_06b.cyp:13:15: error: A has no attribute 's'
+ 13 |         print(x.s)
+                    ^^^

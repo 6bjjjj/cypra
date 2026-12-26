@@ -1,0 +1,3 @@
+exit 1
+RecursionError: stack overflow
+hint: a function calls itself too deeply; check the condition that ends the recursion, or use a loop

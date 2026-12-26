@@ -1,0 +1,5 @@
+exit 1
+features_07c.cyp:9:11: error: this value may be None, so '.v' is not safe
+ 9 |     while x.v < 0 or (x := f()) is None:
+               ^^^
+  hint: check 'if x is not None:' first, or use 'x?.v' or 'x!.v'

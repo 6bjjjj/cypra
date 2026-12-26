@@ -1,0 +1,8 @@
+exit 1
+fuzz_new_03.cyp:25:17: error: data race: '__str__', which runs here, changes an object that other threads can see inside a parallel loop
+ 25 |         s = str(B(shared, 3))
+                      ^^^^^^^^^^^^
+  hint: write results to 'out[i]' at the loop index, accumulate numbers with '+=', or build new objects inside the loop
+fuzz_new_03.cyp:24:5: note: the parallel loop is here
+ 24 |     parallel for i in range(100000):
+          ^^^^^^^^

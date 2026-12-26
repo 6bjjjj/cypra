@@ -1,0 +1,5 @@
+exit 1
+errors_17.cyp:4:8: error: this comparison operator does not exist
+ 4 | if x !== 5: print("ne")
+            ^
+  hint: use '!='

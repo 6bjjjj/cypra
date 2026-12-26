@@ -1,0 +1,11 @@
+exit 1
+features_17.cyp:11:9: error: data race: 'f' changes an object that other threads can see inside a parallel loop
+ 11 |         f([0], shared, 1)
+              ^^^^^^^^^^^^^^^^^
+  hint: write results to 'out[i]' at the loop index, accumulate numbers with '+=', or build new objects inside the loop
+features_17.cyp:5:9: note: the change happens here
+ 5 |         a.append(1)
+             ^^^^^^^^^^^
+features_17.cyp:10:5: note: the parallel loop is here
+ 10 |     parallel for i in range(3000000):
+          ^^^^^^^^

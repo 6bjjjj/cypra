@@ -1,0 +1,7 @@
+exit 0
+Tag(name='tag49!', n=0) Tag(name='other', n=50) [Tag(name='method 48!', n=0), Tag(name='method 49!', n=1), Tag(name='method 47!', n=2), Tag(name='in list 47', n=3)] Shape.Pair(Shape.Named('s48', [48, 1]), Shape.Empty) Shape.Named('best7', [7, 7, 7]) ('pair41', 41) Tag(name='d48', n=48) 5
+4355943 65535 True
+222596 x70? end
+[33990, 34192, 34394, 34596]
+[33990, 34192, 34394, 34596, 34798, 35000, 35202, 35404]
+277576

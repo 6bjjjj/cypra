@@ -1,0 +1,8 @@
+exit 1
+errors_39.cyp:6:9: error: __init__ does not set the inherited field 'x'
+ 6 |     def __init__(self): self.y = 2
+             ^^^^^^^^
+  hint: call super().__init__(...) first
+errors_39.cyp:5:7: note: while checking __init__() for this call
+ 5 | class B(A):
+           ^

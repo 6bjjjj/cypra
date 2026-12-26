@@ -1,0 +1,5 @@
+exit 1
+errors_12.cyp:4:9: error: expected ':' but found end of line
+ 4 | def f(x)
+             ^
+  hint: a block header ends with ':'

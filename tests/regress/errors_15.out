@@ -1,0 +1,7 @@
+exit 1
+errors_15.cyp:6:12:
+    return xs[i] + y
+           ^
+IndexError: list index out of range (index 5, length 2)
+called from middle (errors_15.cyp:9)
+called from <main> (errors_15.cyp:11)

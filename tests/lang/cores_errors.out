@@ -1,0 +1,25 @@
+exit 1
+sum: five of 5
+append: five of 5 5 True
+places: five of 5 [0, 2, 4, 6, 8, 5, 6, 7] 399
+places: integer division or modulo by zero [0, 3, 6, 6, 8, 5, 6, 7] 79813
+round 0 0
+round 1 1
+round 2 2
+printing: integer division or modulo by zero
+left at 1
+1 1 True
+deep: 4000000
+before the stack is full: five of 5
+overflow: integer overflow 9223372036854775806
+9223372036854775797
+overflow: integer overflow 2985984000000000000
+overflow: integer overflow 255
+593
+overflow: integer overflow 18446744073709551545
+[0, 594, 600, 599, 598, 597, 603, 0, 594, 600, -10, 1000, 1, 595, 601, 600, 599, 598, 604, 1, 595, 601, 600, -11, 1001, 2, 596, 602, 601, 600, 599, 605, 2, 596, 602, 601, 600, -12, 1002]
+cores_errors.cyp:100:33:
+    for i in range(12): xs[i] = 100 // (8 - i)
+                                ^
+ZeroDivisionError: integer division or modulo by zero
+called from <main> (cores_errors.cyp:101)

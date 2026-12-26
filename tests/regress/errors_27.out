@@ -1,0 +1,7 @@
+exit 1
+errors_27.cyp:2:5: error: 'f' never returns: its recursion has no end
+ 2 | def f(x): return f(x)
+         ^
+errors_27.cyp:3:7: note: while checking f(int) for this call
+ 3 | print(f(1))
+           ^^^^

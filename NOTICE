@@ -1,0 +1,15 @@
+Cypra
+The compiler, the runtime and the standard library are written for this project.
+
+tests/tools/public/types.json.gz holds the parameters of the public functions of CPython's standard library. It was made by
+tests/tools/public/types_of.py from typeshed (https://github.com/python/typeshed), Apache License 2.0. It is used by a test only and is
+no part of the compiler or of the programs that it makes.
+
+bench/goose, bench/collections and bench/arena hold programs that were written in Cypra for this project after the benchmark programs of others. None of
+their own source files is included, but for the two configuration files of LangArena, bench/arena/run.js and test.js (bench/arena/LICENSE-LangArena). The originals:
+  Goose (https://github.com/aardappel/goose), Apache License 2.0
+  Programming-Language-Benchmarks (https://github.com/hanabi1224/Programming-Language-Benchmarks), Copyright (c) 2021 hanabi1224, MIT License
+  LangArena (https://github.com/kostya/LangArena), Copyright (c) 2026 Konstantin Makarchev, MIT License
+  benchmarks (https://github.com/kostya/benchmarks), Copyright (c) 2014 Konstantin Makarchev, MIT License
+  plb2 (https://github.com/attractivechaos/plb2), CC0 1.0
+bench/suite/shakespeare.txt is a part of the works of William Shakespeare, in the public domain.

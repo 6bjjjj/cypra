@@ -1,0 +1,16 @@
+exit 0
+iadd 5
+iadd 5
+iadd 5
+iadd 5
+iadd 5
+16 6
+set [1, 2]
+set [1, 2, 3]
+True [1, 2, 3]
+setitem a [1, 2, 3]
+[1, 2, 3] True
+False True True True False False
+True False True True
+13 [False, True, True, False, True]
+13

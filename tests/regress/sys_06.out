@@ -1,0 +1,8 @@
+exit 1
+sys_06.cyp:6:29: error: data race: storing a str in a list that all threads share inside a parallel loop
+ 6 | parallel for i in range(5): out[i] = name(i)
+                                 ^^^
+  hint: only numbers can be stored like this; to build other results use: out = parallel [f(i) for i in range(n)]
+sys_06.cyp:6:1: note: the parallel loop is here
+ 6 | parallel for i in range(5): out[i] = name(i)
+     ^^^^^^^^

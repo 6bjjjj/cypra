@@ -1,0 +1,8 @@
+exit 1
+caught no
+caught no
+never_values.cyp:1:11:
+    def f(x): raise TypeError("no")
+              ^
+TypeError: no
+called from <main> (never_values.cyp:12)

@@ -1,0 +1,6 @@
+exit 0
+P(ali, 5, None, ['hi']) P(ali, 8, None, []) P(sara, 0, x, [])
+6
+9.0
+z
+z

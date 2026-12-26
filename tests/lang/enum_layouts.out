@@ -1,0 +1,27 @@
+exit 0
+Num.Zero zero; Num.A(-128) a-128; Num.A(127) a127; Num.B(255, -1, -32768) b255 -1 -32768; Num.C(65535, 4294967295) c65535 4294967295; Num.D(-9223372036854775808) d-9223372036854775808; Num.D(9223372036854775807) d9223372036854775807; Num.E(200, -2, -3, -4) e200 -2 -3 -4; Num.F(1.5, True, -0.25) f1.5 True -0.25; Num.F(-0.0, False, 3.0) f-0.0 False 3.0; Num.G(1e+300, True) g1e+300 True; Num.G(-1e-300, False) g-1e-300 False; Num.H(18446744073709551615) h18446744073709551615; Num.I(Color.Blue, Color.Red, Point(x=-1, y=2147483647)) iColor.Blue Color.Red Point(x=-1, y=2147483647) 2147483647; 
+True [] True
+14 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] True False
+True False
+[Mix.Nothing, Mix.Text(''), Mix.Text('a1'), Mix.Both('b', -5), Mix.Two('c', 'ddd'), Mix.Rows([1, 2], -7), Mix.Table({'k': 1}), Mix.Maybe(None, None), Mix.Maybe('m', 0)]
+True False False True 1
+Mix.Rows([1, 2, -7], -7) False
+310776 [Event.Move(0, 0, 0), Event.Say(1, 'say 1'), Event.Quit(-2, 2), Event.Tick, Event.Move(4, -4, 8)] [Event.Say(997, 'say 997'), Event.Quit(-998, 230), Event.Tick]
+751 1 999 False 2 None
+Deep.Pair((-3, 'x')) | -3x
+Deep.At(Point(x=1, y=2), Name(text='n', size=9)) | 3 n9
+Deep.Opt(None, None) | none None
+Deep.Opt(('s', 8), Color.Green) | s Color.Green
+Deep.In(Num.F(2.5, True, 1.0)) | f 2.5
+Deep.In(Num.Zero) | zero
+Deep.On(None) | no mix
+Deep.On(Mix.Nothing) | mix Mix.Nothing
+Deep.On(Mix.Both('q', 4)) | q 4 Mix.Both('q', 4)
+Deep.No(Empty(), (), Color.Blue) | 0 0 Color.Blue
+True 10
+[Large.Few(1), Large.Many(1, 2, 3, 4, 'e', 'f', 'g', 0.5)] True False
+Op.Call('f5', 5, Op.Jump(-5, Op.Push(4, Op.Call('f3', 3, Op.Jump(-3, Op.Push(2, Op.Call('f1', 1, Op.Jump(-1, Op.Push(0, Op.Halt)))))))))
+12
+97 True False True
+Tree.Tagged(2, Tree.Tip(11), Tree.Small(7, False), 'nnn')
+77075 293 True False True

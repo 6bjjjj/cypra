@@ -1,0 +1,5 @@
+exit 0
+hello 5 122000
+short 5 122000
+a text of more than fifteen bytes 33 122000
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 40 122000

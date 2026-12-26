@@ -1,0 +1,11 @@
+exit 1
+features_22.cyp:8:11: error: spawned code calls a function value, which may be 'f', and that uses the global variable 'cnt'
+ 8 |     ts = [spawn call(f) for _ in range(4)]
+               ^^^^^
+  hint: pass the data as an argument instead of using a global
+features_22.cyp:6:28: note: the function value is called here
+ 6 | def call(g: fn() -> None): g()
+                                ^^^
+features_22.cyp:5:29: note: the global is used here
+ 5 |     for i in range(300000): cnt.append(1)
+                                 ^^^

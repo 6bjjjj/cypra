@@ -1,0 +1,21 @@
+# The sieve of Eratosthenes
+fn sieve(limit) {
+    let flags = [];
+    for i in range(0, limit) { push(flags, i > 1); }
+    let i = 2;
+    while i * i < limit {
+        if flags[i] {
+            let j = i * i;
+            while j < limit { flags[j] = false; j = j + i; }
+        }
+        i = i + 1;
+    }
+    let out = [];
+    for k in range(0, limit) { if flags[k] { push(out, k); } }
+    return out;
+}
+print sieve(60);
+print "primes below 100000:", len(sieve(100000));
+
+fn fib(n) { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+print "fib(24) =", fib(24);

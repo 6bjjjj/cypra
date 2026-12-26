@@ -1,0 +1,4 @@
+exit 1
+errors_49.cyp:6:12: error: len() does not accept '*' unpacking
+ 6 | print(len(*xs))
+                ^^

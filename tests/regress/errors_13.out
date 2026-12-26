@@ -1,0 +1,5 @@
+exit 1
+errors_13.cyp:6:5: error: a value of type int cannot be unpacked
+ 6 | for i, x in xs: print(i, x)
+         ^
+  hint: loop over 'enumerate(xs)' to get index and element

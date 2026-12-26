@@ -1,0 +1,2 @@
+1280 x 720 pixels, 4 rays each
+sum of the bytes 555601918, digest 28376620

@@ -1,0 +1,13 @@
+exit 0
+[2047, 8190, 24573, 65532, 163835, 393210, 917497, 16376, 36855, 81910, 180213, 393204, 851955, 1834994, 30705, 65520, 139247, 294894, 622573, 1310700]
+262143 19999900000
+262143 19999700001
+262143 19999500003
+262143 19999300006
+262143 19999100010
+262143 19998900015
+17347962 3918963
+Tree.Pair(2, Tree.Num(1), Tree.Leaf) Tree.Leaf Tree.Three(Tree.Flag(True), Tree.Few(4, 1, 2, 3, 4), Tree.Named('the name of number 3', Tree.Num(1))) Tree.Last(3.75, Tree.Pair(10, Tree.Three(Tree.Pair(2, Tree.Num(1), Tree.Leaf), Tree.Num(1), Tree.Num(1)), Tree.Named('the name of number 3', Tree.Num(1)))) Tree.Few(4, 1, 2, 3, 4) Tree.Flag(True)
+Wide.D(Wide.C) Wide.A(Wide.F(2.0), Wide.E('text 3', Wide.C), 9) Wide.J(8, Wide.F(2.0), Wide.C)
+True False True True
+78 99 50

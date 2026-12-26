@@ -1,0 +1,53 @@
+exit 0
+200 text/html; charset=utf-8 True True
+200 application/json rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | w | False | 20 | 20 | [] | * | 
+200 application/json rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | w | False | 20 | 20 | [] | * | 
+200 application/json r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4 | b | False | 29 | 29 | ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6', 'O-O'] | * | 
+200 application/json rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3 | w | True | 0 | 0 | ['f3', 'e5', 'g4', 'Qh4#'] | 0-1 | checkmate
+200 application/json N7/7k/8/8/8/8/8/K7 b - - 0 1 | b | False | 5 | 5 | ['a8=N'] | 1/2-1/2 | insufficient material
+200 application/json rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 8 5 | w | False | 20 | 20 | ['Nf3', 'Nf6', 'Ng1', 'Ng8', 'Nf3', 'Nf6', 'Ng1', 'Ng8'] | 1/2-1/2 | repetition
+200 application/json 7k/5Q2/8/8/8/8/8/K7 b - - 0 1 | b | False | 0 | 0 | [] | 1/2-1/2 | stalemate
+200 application/json a1a8 | Ra8# | 1 | ['Ra8#'] | True
+200 application/json d8h4 | Qh4# | 1 | ['Qh4#'] | True
+200 application/json None | None | 0 | [] | True
+400 application/json the request is not valid JSON
+400 application/json the request is not valid JSON
+400 application/json the request must be a JSON object
+400 application/json the request must be a JSON object
+400 application/json the request is not valid JSON
+400 application/json 'start' must be a text
+400 application/json 'moves' must be a list of texts
+400 application/json 'moves' must be a list of texts
+400 application/json move 1 is not legal
+400 application/json move 2 is not legal
+400 application/json 'start' is longer than 120 characters
+400 application/json invalid 'start'
+400 application/json invalid 'start'
+400 application/json the request is not valid JSON
+400 application/json the request is longer than 65536 characters
+400 application/json more than 2000 moves
+400 application/json the request must be a JSON object
+400 application/json 'moves' must be a list of texts
+400 application/json 'moves' must be a list of texts
+400 application/json move 1 is not legal
+400 application/json invalid 'start'
+400 application/json 'ms' must be a whole number from 1 to 10000
+400 application/json 'ms' must be a whole number from 1 to 10000
+400 application/json 'ms' must be a whole number from 1 to 10000
+400 application/json 'ms' must be a whole number from 1 to 10000
+400 application/json 'level' must be a whole number from 1 to 10
+400 application/json 'level' must be a whole number from 1 to 10
+400 application/json 'level' must be a whole number from 1 to 10
+400 application/json 'book' must be true or false
+405 404 404 405
+GET | /api/state | 405 | application/json | POST | this address answers only POST
+DELETE | /api/think | 405 | application/json | POST | this address answers only POST
+OPTIONS | /api/state | 405 | application/json | POST | this address answers only POST
+POST | / | 405 | application/json | GET, HEAD | this address answers only GET, HEAD
+POST | /api/nothing | 404 | application/json |  | there is nothing at this address
+GET | /api | 404 | application/json |  | there is nothing at this address
+GET | /%2e%2e/server.cyp | 404 | application/json |  | there is nothing at this address
+200 403 200
+True True
+True
+200 application/json a1a8 | Ra8# | 1 | ['Ra8#'] | True

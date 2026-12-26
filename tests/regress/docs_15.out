@@ -1,0 +1,5 @@
+exit 1
+docs_15.cyp:4:9: error: Cypra has no '?['
+ 4 | print(xs?[0])
+             ^
+  hint: write xs![0], or check 'if xs is not None:' first

@@ -1,0 +1,4 @@
+exit 1
+errors_09.cyp:5:7: error: unterminated string inside f-string
+ 5 | print(f"{'/
+           ^

@@ -1,0 +1,17 @@
+exit 4
+212.0
+105.0 Temp Temp
+2 14 7
+{'x': 1, 'y': 2} {'z': 0, 'x': 1} {'x': 5}
+3.14 42 a   b True False True ['a/n', 'b/r/n', 'c']
+1.0 6 3.5 5 1.0 inf
+body 0
+exit None None None
+0
+exit None None None
+10
+exit KeyError 'k' None
+2
+exit ValueError v None
+caught v
+exit SystemExit 4 None

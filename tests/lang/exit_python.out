@@ -1,0 +1,10 @@
+exit 3
+caught 5 | 5
+caught 'not printed' | not printed
+caught None | 
+caught 0 | 0
+caught True | True
+caught 2.5 | 2.5
+interrupted
+7 'a text' None False 1.5
+end

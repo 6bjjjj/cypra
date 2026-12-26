@@ -1,0 +1,10 @@
+exit 0
+different results: 0
+large: True
+overlapping: True True True
+overlapping: True True True
+overlapping: True True True
+list index out of range
+list index out of range
+up to the error: True
+9 9 99 inf nan inf

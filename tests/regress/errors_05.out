@@ -1,0 +1,5 @@
+exit 1
+errors_05.cyp:6:5: error: a parallel loop cannot assign the outer variable 'last'
+ 6 |     last = i
+         ^^^^
+  hint: accumulate with '+=' or '*=', or write results to a list element: out[i] = ...

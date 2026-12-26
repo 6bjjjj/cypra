@@ -1,0 +1,8 @@
+exit 1
+errors_14.cyp:7:27: error: 'x' is not defined
+ 7 |     def get(self): return x
+                               ^
+  hint: write self.x to use the field
+errors_14.cyp:8:7: note: while checking get() for this call
+ 8 | print(P().get())
+           ^^^^^^^^^

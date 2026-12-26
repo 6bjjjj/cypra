@@ -1,0 +1,8 @@
+exit 1
+errors_19.cyp:7:25: error: super() takes no arguments
+ 7 |     def f(self): return super(B, self).f()
+                             ^^^^^^^^^^^^^^
+  hint: write super().f(...)
+errors_19.cyp:8:7: note: while checking f() for this call
+ 8 | print(B().f())
+           ^^^^^^^

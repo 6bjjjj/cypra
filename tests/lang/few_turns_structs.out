@@ -1,0 +1,14 @@
+exit 0
+P(x=4.25, y=7.25) P(x=5.25, y=6.25) P(x=11.0, y=14.0) P(x=12.0, y=13.0)
+P(x=2.3076923076923075, y=4.3076923076923075) P(x=5.25, y=7.25) P(x=12.0, y=14.0) True
+P(x=4.0, y=-1.0) P(x=9.0, y=5.0)
+P(x=4.5, y=0.5) True
+S(x=3.0, y=5.0) True
+0 0 True True
+1 0 True True
+0 1 True True
+1 1 True True
+0 2 True True
+1 2 True True
+0 0 True True
+1 0 True True

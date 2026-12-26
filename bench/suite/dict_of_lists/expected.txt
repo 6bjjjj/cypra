@@ -1,0 +1,24 @@
+customer28272: 86 purchases, 14043.37 spent, 16 cities, favourite tomatoes
+customer42218: 83 purchases, 13944.99 spent, 16 cities, favourite lamb
+customer18982: 83 purchases, 13830.58 spent, 16 cities, favourite chicken
+customer02741: 80 purchases, 13559.35 spent, 16 cities, favourite honey
+customer11861: 75 purchases, 13558.30 spent, 16 cities, favourite dates
+customers=50000 smallest=31 largest=94 bought_everything=34184
+Amarah         187629   24655894.79   131.41   101.16   482.88
+Baghdad        187700   24707521.22   131.63   101.79   482.88
+Basra          187820   24664654.07   131.32   100.92   482.88
+Duhok          187999   24770624.47   131.76   101.50   482.88
+Erbil          187202   24705375.83   131.97   101.76   482.88
+Fallujah       187693   24701680.69   131.61   101.36   482.88
+Hillah         186663   24593659.07   131.75   101.36   482.88
+Karbala        186703   24600178.27   131.76   101.50   482.76
+Kirkuk         187836   24718903.81   131.60   101.28   482.88
+Kut            187969   24632833.73   131.05   100.53   482.88
+Mosul          187743   24677821.60   131.44   101.36   482.88
+Najaf          187853   24701125.16   131.49   101.37   482.88
+Nasiriyah      187331   24679318.37   131.74   101.40   482.88
+Ramadi         186758   24503960.72   131.21   101.04   482.88
+Samarra        187413   24713295.87   131.87   101.36   482.88
+Sulaymaniyah   187688   24711457.38   131.66   101.20   482.88
+best: Samarra/lamb=77882, Duhok/oil=77863, Erbil/sugar=77714
+worst: Karbala/yogurt=74185, Karbala/sugar=74344, Duhok/onions=74358

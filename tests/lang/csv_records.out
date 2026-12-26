@@ -1,0 +1,10 @@
+exit 0
+True
+3 ['name', 'a "b"', 'é'] é
+0 [] empty
+2 ['1', '2'] 2
+3 ['x|y', '', 'z'] z
+642642.857143 ['long text, number "0" and more of it', 'long text, number "1000" and more of it', 'long text, number "2000" and more of it']
+100 99 4950
+IndexError: list index out of range
+[] [[], [], ['a']]

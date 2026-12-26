@@ -1,0 +1,6 @@
+exit 0
+field 2
+narrowed field 3
+local 2
+param 2
+global 2

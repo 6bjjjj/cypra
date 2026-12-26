@@ -1,0 +1,5 @@
+exit 1
+errors_23.cyp:5:10: error: a format spec cannot be applied to float?: it may be None
+ 5 | print(f"{x:.2f}")
+              ^
+  hint: check 'if x is not None:' first, or write {x!:...} or {x ?? default:...}

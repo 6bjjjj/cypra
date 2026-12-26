@@ -1,0 +1,42 @@
+exit 0
+'a' read 'a'
+'a' lines ['a']
+'a' readlines ['a']
+'a' readline 'a' '' ''
+'a' mixed 'a' '' ''
+'a' copy A|
+'a/n' read 'a/n'
+'a/n' lines ['a/n']
+'a/n' readlines ['a/n']
+'a/n' readline 'a/n' '' ''
+'a/n' mixed 'a' '' ''
+'a/n' copy A
+|
+'a/nb' read 'a/nb'
+'a/nb' lines ['a/n', 'b']
+'a/nb' readlines ['a/n', 'b']
+'a/nb' readline 'a/n' 'b' ''
+'a/nb' mixed 'a' 'b' ''
+'a/nb' copy A
+B|
+'a/n/n' read 'a/n/n'
+'a/n/n' lines ['a/n', '/n']
+'a/n/n' readlines ['a/n', '/n']
+'a/n/n' readline 'a/n' '/n' ''
+'a/n/n' mixed 'a' '/n' ''
+'a/n/n' copy A
+
+|
+'/n' read '/n'
+'/n' lines ['/n']
+'/n' readlines ['/n']
+'/n' readline '/n' '' ''
+'/n' mixed '' '' ''
+'/n' copy |
+'é/nx' read 'é/nx'
+'é/nx' lines ['é/n', 'x']
+'é/nx' readlines ['é/n', 'x']
+'é/nx' readline 'é/n' 'x' ''
+'é/nx' mixed 'é' 'x' ''
+'é/nx' copy É
+X|

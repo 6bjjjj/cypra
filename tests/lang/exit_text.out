@@ -1,0 +1,3 @@
+exit 1
+finally
+usage: exit_text NAME

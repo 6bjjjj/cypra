@@ -1,0 +1,120 @@
+exit 0
+False False ['a', 'b'] [5, 6] ['1', '2'] C 8001 True in.txt [] 11 2
+one ['two', 'three'] x True [1, 2] True
+usage: tool [-h] [--color | --no-color] [--no-cache] [--item ITEM]
+            [--nums [NUMS ...]] [--pair A B] [--opt [OPT]]
+            [--port {8000,8001,8002}] [--dir DIR]
+            [input] [rest ...]
+
+positional arguments:
+  input                 input file (default: in.txt)
+  rest                  other files (default: None)
+
+options:
+  -h, --help            show this help message and exit
+  --color, --no-color   use colors (default: True)
+  --no-cache            skip the cache (default: True)
+  --item ITEM           may be repeated (default: [])
+  --nums [NUMS ...]     numbers (default: [1, 2])
+  --pair A B            two (default: None)
+  --opt [OPT]           maybe (default: D)
+  --port {8000,8001,8002}
+                        port (default: 8001)
+  --dir DIR             folder (default: .)
+
+exit 2
+exit 2
+usage: ex [--host HOST] --key KEY [-a | -b] (--json | --xml)
+
+Two groups of arguments
+
+options:
+  -a
+  -b           the other
+  --json
+  --xml
+
+network:
+  How to connect
+
+  --host HOST  name
+  --key KEY    secret
+
+Namespace(host='localhost', key='k', a=True, b=False, json=True, xml=False)
+exit 2
+exit 2
+exit 2
+add False add 3
+say True say hihi
+say False say yoyoyo
+plus False add 9
+True False
+usage: multi [-h] [--verbose] {add,plus,say} ...
+
+Sub-commands
+
+positional arguments:
+  {add,plus,say}  what to do
+    add (plus)    adds numbers
+    say           says a word
+
+options:
+  -h, --help      show this help message and exit
+  --verbose, -v
+ usage: multi say [-h] [--times TIMES] word
+
+positional arguments:
+  word
+
+options:
+  -h, --help     show this help message and exit
+  --times TIMES
+ usage: multi [-h] [--verbose] {add,plus,say} ...
+
+exit 2
+exit 2
+exit 2
+x ['--huh', '1']
+usage: raw [stuff]
+
+line one
+  line two
+
+options:
+  -h, --help  show this help message and exit
+
+end: raw
+ ['a', '-b', '--c']
+['a', 'b'] 8
+exit 2
+exit 2
+Namespace(ex=5, q=2) 3 1
+exit 2
+usage: tool [-h] [--color | --no-color] [--no-cache] [--item ITEM]
+            [--nums [NUMS ...]] [--pair A B] [--opt [OPT]]
+            [--port {8000,8001,8002}] [--dir DIR]
+            [input] [rest ...]
+tool: error: argument --port: invalid choice: '9' (choose from 8000, 8001, 8002)
+usage: tool [-h] [--color | --no-color] [--no-cache] [--item ITEM]
+            [--nums [NUMS ...]] [--pair A B] [--opt [OPT]]
+            [--port {8000,8001,8002}] [--dir DIR]
+            [input] [rest ...]
+tool: error: argument --pair: expected 2 arguments
+usage: ex [--host HOST] --key KEY [-a | -b] (--json | --xml)
+ex: error: argument -b: not allowed with argument -a
+usage: ex [--host HOST] --key KEY [-a | -b] (--json | --xml)
+ex: error: one of the arguments --json --xml is required
+usage: ex [--host HOST] --key KEY [-a | -b] (--json | --xml)
+ex: error: the following arguments are required: --key
+usage: multi [-h] [--verbose] {add,plus,say} ...
+multi: error: argument command: invalid choice: 'zzz' (choose from add, plus, say)
+usage: multi add [-h] x y
+multi add: error: the following arguments are required: y
+usage: multi [-h] [--verbose] {add,plus,say} ...
+multi: error: unrecognized arguments: --huh
+usage: types [-h] [--csv CSV] n
+types: error: argument n: -3 is not positive
+usage: types [-h] [--csv CSV] n
+types: error: argument n: invalid positive value: 'x'
+usage: v [-h] -x EX [-q]
+v: error: argument -q: ignored explicit argument '1'

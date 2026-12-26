@@ -1,0 +1,21 @@
+characters=40249836 lines=800000 newlines=799999
+total=39924861504.71 mean_age=47.5120 longest=Mustafa Mansour number_sum=319999600000
+words=2401011 initials=2401011 A=66658 digits=800000
+commas=4000000 BAGHDAD=50012 VIP=201057
+Amarah           50236
+Baghdad          50012
+Basra            49861
+Duhok            49979
+Erbil            49815
+Fallujah         49860
+Hillah           49995
+Karbala          50013
+Kirkuk           50148
+Kut              50004
+Mosul            49993
+Najaf            49881
+Nasiriyah        50202
+Ramadi           49848
+Samarra          49906
+Sulaymaniyah     50247
+card=199396, cash=199592, gift=200171, late=199988, local=200256, new=200526, online=200025, vip=201057

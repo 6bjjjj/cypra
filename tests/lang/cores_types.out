@@ -1,0 +1,17 @@
+exit 0
+Vec(x=7.0, y=1.45) Vec(x=752.4, y=1.45) [Vec(x=0.0, y=1.45), Vec(x=654.4, y=1.45), Vec(x=662.0, y=1.45), Vec(x=661.9, y=1.45), Vec(x=661.8, y=1.45), Vec(x=661.7, y=1.45), Vec(x=669.3, y=1.45), Vec(x=7.0, y=1.45), Vec(x=661.4, y=1.45), Vec(x
+Cell(pos=Vec(x=0.0, y=0.0), tags=['0', 'b'], count=0)
+Cell(pos=Vec(x=198.0, y=0.0), tags=['594', 'b'], count=94)
+Cell(pos=Vec(x=200.0, y=0.0), tags=['600', 'b'], count=0)
+Cell(pos=Vec(x=199.66667, y=0.0), tags=['599', 'b'], count=99)
+Cell(pos=Vec(x=199.33333, y=0.0), tags=['598', 'b'], count=98)
+[Shape.Circle(0.0), Shape.Box(0.3333333333333333, 594.0), Shape.Nothing, Shape.Circle(85.57142857142857), Shape.Box(1.3333333333333333, 598.0), Shape.Nothing, Shape.Circle(86.14285714285714)] [0.0, 198.0, -1.0, 21967.408163265303, 797.3333333333333, -1.0, 22261.77551020408]
+[None, None, None, 599, 598, None, None, None, None, None, 599, 598, None, None, None, None, None, 599, 598, None] 72
+[(0.0, 0.0, True), (1.0, 198.0, False), (2.0, -1.0, True), (3.0, 21967.408163265303, False), (0.0, 0.0, True), (5.0, -1.0, False), (6.0, 22261.77551020408, True), (7.0, 0.0, False)]
+(3, 599, Vec(x=3.0, y=1.0), '599') (98, None, Vec(x=98.0, y=1.0), '0')
+(0, Vec(x=0.0, y=91.0)) 11
+4267899621 392197
+-294 119
+Vec(x=6.0, y=2.0)
+88311.95
+Vec(x=50868.0, y=144.99986)

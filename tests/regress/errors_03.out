@@ -1,0 +1,6 @@
+exit 1
+errors_03.cyp:2:27:
+    def show() -> int: return total
+                              ^
+NameError: name 'total' is not defined
+called from <main> (errors_03.cyp:5)

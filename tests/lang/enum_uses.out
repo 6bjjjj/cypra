@@ -1,0 +1,30 @@
+exit 0
+['a', '=', '1.50', '+', 'bc', '(', '20.00', ')', 'end'] 8
+Token.Name('bc') None False True True False end bc bc None
+true bc
+end is false True Token.End
+NoneError('value is None')
+[None, Token.End, Token.Number(2.0), None] [True, False, False, True] 2 True
+none end 2.0 none 
+[Token.Sign('=', 1), Token.Name('a'), Token.Number(1.5), Token.Sign('!', 9), Token.Number(-1.0), Token.Sign(')', 7)] Token.Sign('=', 1) Token.End [Token.Sign('=', 1), Token.Number(1.5), Token.Number(-1.0)] 3
+[[Token.End, Token.End], [Token.Name('g'), Token.End]] Token.Name('g') None
+Token.Name('a') 8 5 [Token.Sign('(', 5), Token.Sign(')', 7), Token.Sign('+', 3)]
+{Token.Name('a'): [0, 9], Token.Sign('=', 1): [1, 10], Token.Number(1.5): [2, 11], Token.Sign('+', 3): [3, 12], Token.Name('bc'): [4, 13], Token.Sign('(', 5): [5, 14], Token.Number(20.0): [6, 15], Token.Sign(')', 7): [7, 16], Token.End: [8, 17]}
+{'x': Token.Name('x'), 'e': Token.Number(3.0)} None Token.Name('x') 3.00 [Token.Name('x'), Token.Number(3.0)]
+8 False True False
+'Box' object has no attribute 'last'
+Token.Sign('-', 1) Token.Number(7.0) Token.Sign('-', 1) 3 True
+Pair(a=Token.End, b=None) True False
+Slot(t=Token.Name('s'), n=1) Slot(t=Token.End, n=1) False True (Token.Number(1.0), 'a')
+Token.Name('last') ['q', 'end', 'last'] default end
+['a', '='] ['a', '=']
+Token.Name('a') Token.Sign('=', 1) None
+[Result.Ok(3), Result.Err('1 / 0'), Result.Ok(-3)] [3, -1, -3] Result.Ok(1.5) Result.Err('negative') 2.5
+Result.Ok(Result.Err('in'))
+inner in
+Result.Ok([1, 2, 3])
+[Rank.High(-999), Rank.Low(1), Rank.Low(5), Rank.High(1)] <1> True 3 <1001>
+Token.Name('two') [Token.End, Token.Name('one')]
++ Token.Sign('+', 3)
+{'a': [1, 2.5, 'x', None, True, {'b': []}], 'c': -3} 2.5 -2 True ['Value'] [1, 2.5, "x", null, true, {"b": []}]
+Token.End Token.End Token Token.Sign('=', 1)    Token.Number(1.5)| Token.End

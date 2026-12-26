@@ -1,0 +1,5 @@
+exit 1
+errors_20.cyp:7:9: error: 'n' is assigned in this function, so it is a local variable here and has no value yet
+ 7 |         n += 1
+             ^
+  hint: to change the variable of the enclosing function, add 'nonlocal n' first

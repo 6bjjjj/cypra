@@ -1,0 +1,4 @@
+exit 1
+errors_35.cyp:6:1: error: a value of type Node? cannot be called
+ 6 | head(3)
+     ^^^^^^^

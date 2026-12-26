@@ -1,0 +1,8 @@
+exit 1
+features_24.cyp:9:9: error: data race: changing an outer struct variable inside a parallel loop
+ 9 |         s.n += 1
+             ^
+  hint: write results to 'out[i]' at the loop index, accumulate numbers with '+=', or build new objects inside the loop
+features_24.cyp:8:5: note: the parallel loop is here
+ 8 |     parallel for i in range(1000):
+         ^^^^^^^^

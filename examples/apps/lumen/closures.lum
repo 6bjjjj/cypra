@@ -1,0 +1,22 @@
+# Functions are values, and a closure keeps its variables.
+fn counter(step) {
+    let n = 0;
+    return fn() { n = n + step; return n; };
+}
+let a = counter(1);
+let b = counter(10);
+a(); a(); b();
+print a(), b(), counter;
+
+fn map(xs, f) { let out = []; for x in xs { push(out, f(x)); } return out; }
+fn compose(f, g) { return fn(x) { return f(g(x)); }; }
+let half = fn(x) { return x / 2; };
+let square = fn(x) { return x * x; };
+print map(range(1, 7), compose(half, square));
+
+# Maps have fields
+let people = [{"name": "Lina", "age": 31}, {"name": "Zoë", "age": 28}, {"name": "Omar", "age": 45}];
+people[1].age = people[1].age + 1;
+for p in people {
+    if p.age < 30 { print p.name, "is young"; } else { print p.name, "is", p.age; }
+}

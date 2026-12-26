@@ -1,0 +1,6 @@
+{
+  "name": "Field Notes",
+  "url": "https://example.org/",
+  "language": "en",
+  "nav": [{"name": "Home", "url": "/index.html"}, {"name": "Feed", "url": "/feed.xml"}]
+}

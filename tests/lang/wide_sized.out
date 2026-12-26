@@ -1,0 +1,5 @@
+exit 0
+33 True
+IndexError index out of range
+IndexError list index out of range
+done

@@ -1,0 +1,5 @@
+exit 1
+errors_04.cyp:7:13: error: 'count' is assigned in this function, so it is a local variable here and has no value yet
+ 7 |     count = count + 1
+                 ^^^^^
+  hint: add 'global count' at the start of the function to use the module's variable, or pick another name
