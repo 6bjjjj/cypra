@@ -583,7 +583,7 @@ ZeroDivisionError: division by zero
 A program with `--debug` is slower, so do not measure speed with it. `cypra run --native` uses everything that your processor can do; the result may not work on another computer.
 
 **VS Code:** The folder `tools/vscode` has an extension that colours the code, shows errors while you type and the type of a name under the pointer, completes names, formats the file, and adds buttons for running
-and testing. To install it, copy the folder to `~/.vscode/extensions/cypra-0.1.1` (on Windows: `%USERPROFILE%\.vscode\extensions\cypra-0.1.1`) and restart the editor. `cypra` has to be in the
+and testing. To install it, copy the folder to `~/.vscode/extensions/cypra-0.1.2` (on Windows: `%USERPROFILE%\.vscode\extensions\cypra-0.1.2`) and restart the editor. `cypra` has to be in the
 `PATH`, or you write its full path in the setting `cypra.path`. The setting `cypra.inlayHints` shows the inferred types inside the code, which is very useful for learning.
 Other editors that support LSP can run `cypra lsp`.
 

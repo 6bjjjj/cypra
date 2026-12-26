@@ -276,8 +276,10 @@ impl Gen<'_> {
         let mut later = Later { number: HashMap::new(), places: HashMap::new(), acts: HashMap::new() };
         for ((ty, k), v) in puts {
             let Ok(ci) = self.c.class_inst(ty) else { continue };
+            // some subclass may have objects without the field for a while: then a pointer has to say so
+            let always = self.has_field(ty, k) == super::super::late::Has::Always;
             let f = &self.c.class_insts[ci].fields[k as usize];
-            if f.late || self.class_kind(ty) != Some(ClassKind::Class) || !matches!(self.k(f.ty), TyK::List(_)) || self.sites.inside.contains_key(&(ty, k)) || !v.iter().all(|p| p.fresh) || shares.contains(&self.c.t.show(f.ty)) {
+            if f.late || !always || self.class_kind(ty) != Some(ClassKind::Class) || !matches!(self.k(f.ty), TyK::List(_)) || self.sites.inside.contains_key(&(ty, k)) || !v.iter().all(|p| p.fresh) || shares.contains(&self.c.t.show(f.ty)) {
                 continue;
             }
             let flow = &self.sites.flows[self.sites.names[&Key::Field(ty, k)] as usize];
@@ -353,7 +355,7 @@ impl Gen<'_> {
                 _ => {}
             }
         }, &mut |s| match &s.k {
-            SX::For(v, ..) => a.borrow_mut().all |= v.iter().any(|s| s.kind == Src::Iter || s.kind == Src::Chan && self.other_code),
+            SX::For(v, ..) => a.borrow_mut().all |= v.iter().any(|s| self.runs_code(s)),
             SX::Yield(_) => a.borrow_mut().all = true,
             _ => {}
         });
@@ -406,7 +408,9 @@ impl Gen<'_> {
             }
             if let SX::For(src, body, _) = &s.k {
                 let lists: Vec<&TE> = src.iter().flat_map(|s| &s.e).collect();
-                clash(held(&lists), self.acts(later, &mut |fe, fs| stmts::deep(body, fe, fs)));
+                let mut a = self.acts(later, &mut |fe, fs| stmts::deep(body, fe, fs));
+                a.all |= src.iter().any(|s| self.runs_code(s)); // zip(self.items, numbers()): the generator runs between the rounds
+                clash(held(&lists), a);
             }
         }
         for b in inner {

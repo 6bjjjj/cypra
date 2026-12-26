@@ -307,8 +307,8 @@ The following checks were completed before this release:
 
 | Check | Result |
 |---|---|
-| complete test suite, Windows / Linux | 937 of 937 / 936 of 936 |
-| the same programs with loops on all cores (`--cores`), Linux | 916 of 916 |
+| complete test suite, Windows / Linux | 955 of 955 / 954 of 954 |
+| the same programs with loops on all cores (`--cores`), Linux | 934 of 934 |
 | a garbage collection at every allocation (less often where that takes too long), 817 programs, Linux | no wrong result |
 | damaged input for every parser of the library, 24 runs, half of them under the address sanitizer | no crash |
 | tests of loops on the graphics card, on a Tesla T4 (CUDA) | 180 of 180 |

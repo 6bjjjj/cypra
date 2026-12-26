@@ -331,7 +331,7 @@ impl Gen<'_> {
         let (mut head, conds, mut pre, steps, sc, sums, rest) = loop {
             let mut head = String::from("{\n");
             let (mut conds, mut pre, mut steps) = (vec![], String::new(), vec![]);
-            let counters: Vec<Option<Counter>> = srcs.iter().map(|s| self.source(&mut head, s, &mut conds, &mut pre, &mut steps)).collect();
+            let counters = self.sources(&mut head, srcs, &mut conds, &mut pre, &mut steps);
             let text = self.f.walk.clone().filter(|_| fill.is_some() && srcs.iter().any(|s| s.kind == Src::Str));
             self.presize(&mut head, srcs, b, &conds);
             let simple = srcs.iter().all(|s| matches!(s.kind, Src::Range | Src::RevRange | Src::List | Src::Count | Src::Str));

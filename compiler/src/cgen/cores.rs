@@ -380,7 +380,18 @@ impl Gen<'_> {
         }
     }
 
-    /// The sources of a loop, with what a shared loop adds to them
+    /// All sources of a loop. When the expression of one of them changes what an earlier one has given, as in `zip(d, learn(d))`, the sizes of the dictionaries are read behind all of them.
+    pub fn sources(&mut self, o: &mut String, srcs: &[LoopSrc], conds: &mut Vec<String>, pre: &mut String, steps: &mut Vec<String>) -> Vec<Option<Counter>> {
+        let outer = std::mem::take(&mut self.f.sizes_read);
+        let counters = srcs.iter().map(|s| self.source(o, s, conds, pre, steps)).collect();
+        self.read_sizes(o, srcs, outer);
+        counters
+    }
+    pub fn read_sizes(&mut self, o: &mut String, srcs: &[LoopSrc], outer: Vec<String>) {
+        let sizes = std::mem::replace(&mut self.f.sizes_read, outer);
+        if self.busy_sources(srcs) { sizes.iter().for_each(|x| o.push_str(x)); }
+    }
+    /// One source of a loop, with what a shared loop adds to it
     pub fn source(&mut self, o: &mut String, s: &LoopSrc, conds: &mut Vec<String>, pre: &mut String, steps: &mut Vec<String>) -> Option<Counter> {
         let known = conds.len();
         let mut all = self.plain_source(o, s, conds, pre, steps);
@@ -683,9 +694,7 @@ impl Gen<'_> {
             self.find_views(srcs, b);
             let steady = self.inverses_in(&mut code, None, srcs, b, &free);
             let (mut conds, mut pre, mut steps) = (vec![], String::new(), vec![]);
-            for s in srcs {
-                self.source(&mut code, s, &mut conds, &mut pre, &mut steps);
-            }
+            self.sources(&mut code, srcs, &mut conds, &mut pre, &mut steps);
             let marks: String = srcs.iter().flat_map(|s| &s.vars).filter(|v| **v != u32::MAX).map(|v| self.mark(*v)).collect();
             self.f.loops.push(LoopLabel { cleanups: 0, brk: None });
             writeln!(code, "PS{nr}* r_ = (PS{nr}*)(void*)(p_->data + sizeof(PD{nr}));\nfor (; {}; {}, r_++, CY_ROUND_DONE(p_)) {{\nif (CY_STOPPED(p_)) break;\n{pre}{marks}{}", conds.join(" && "), steps.join(", "), flags(plan)).unwrap();

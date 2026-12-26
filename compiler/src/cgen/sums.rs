@@ -175,7 +175,7 @@ impl Gen<'_> {
         }
         o.push_str("{\n");
         let (mut conds, mut pre, mut steps) = (vec![], String::new(), vec![]);
-        let counters: Vec<_> = srcs.iter().map(|s| self.source(o, s, &mut conds, &mut pre, &mut steps)).collect();
+        let counters = self.sources(o, srcs, &mut conds, &mut pre, &mut steps);
         cores::without_limits(&mut pre);
         let head = format!("for (; {}; {})", if conds.is_empty() { "1".to_string() } else { conds.join(" && ") }, steps.join(", "));
         // the difference of counter and limit is at least the number of rounds

@@ -1219,7 +1219,7 @@ pub fn te(k: TX, ty: Ty, sp: Span) -> TE {
     TE { k, ty, sp }
 }
 
-fn has_walrus(e: &TE) -> bool {
+pub(super) fn has_walrus(e: &TE) -> bool {
     if matches!(e.k, TX::Walrus(..) | TX::WalrusGlobal(..) | TX::Block(..)) {
         return true;
     }

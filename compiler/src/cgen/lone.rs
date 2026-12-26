@@ -221,7 +221,7 @@ impl Gen<'_> {
                     }
                 }
                 // the same place for every round of the loop: nothing in it may store there
-                self.stored_meanwhile(w, &own, Some(a), out);
+                self.stored_meanwhile(w, &own, Some((srcs, a)), out);
                 self.uses_inner(w, a, out);
                 w.held.truncate(depth);
                 self.uses_inner(w, b, out);
@@ -265,15 +265,16 @@ impl Gen<'_> {
     }
 
     /// While these expressions are worked out, or while the rounds of a loop run, can something store a new value in a field that is being looked at?
-    fn stored_meanwhile(&self, w: &Walk, own: &[*const TE], rounds: Option<&[TS]>, out: &mut Found) {
+    fn stored_meanwhile(&self, w: &Walk, own: &[*const TE], rounds: Option<(&[LoopSrc], &[TS])>, out: &mut Found) {
         if w.reads.is_empty() {
             return;
         }
         let mut c = changes::Changes::default();
         // SAFETY: the pointers refer into the statement
         own.iter().for_each(|e| c.add(&self.expr_changes(unsafe { &**e })));
-        if let Some(b) = rounds {
+        if let Some((srcs, b)) = rounds {
             c.add(&self.total_changes(b));
+            c.unknown |= srcs.iter().any(|s| self.runs_code(s)); // zip(self.items, numbers()): the generator runs between the rounds
         }
         out.kept.extend(w.reads.iter().filter(|f| c.unknown || c.fields.contains(f)).map(|f| Place::Field(f.0, f.1)));
     }

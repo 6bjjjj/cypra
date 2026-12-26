@@ -704,4 +704,9 @@ compiles these functions for the processor of this machine only. With `--native`
 * `x.items += f()`, where `f` itself puts another list into `x.items`: the list of `f` stays there. Python puts the old one back, with the new elements.
 * Lists, tuples and dictionaries compare their elements with `==` only. Python takes the same object for equal without asking, which shows with `nan` and with an `__eq__` that says no to its own object:
   `[nan] == [nan]` and `nan in [nan]` are `False`.
+* When functions of the program run inside of one operation and look at what it is working on, they may see something else than in Python: `xs.extend(...)` and `xs += ...` with a generator take all of
+  its values first, `min`, `max` and `sum` of a list comprehension do without the list, `xs.sort()` leaves the list as it is until the new order is known, and a set that a `__repr__` makes larger is
+  shown with the new elements.
+* How often `sorted`, `sort`, `min` and `max` ask an `__lt__` of the program, and in which order, is not fixed; it differs between versions of Python, too.
+* `is` between two texts says whether they lie in the same place. The language may copy a text, so use `==`.
 * The standard library has the same names but its own rules: see [LIBRARY.md](LIBRARY.md) or the comment at the top of each file in `std/`.

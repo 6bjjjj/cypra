@@ -1,5 +1,21 @@
 # Changes
 
+## 0.1.2 (in the source, not released yet)
+
+Bug fixes: code of the program that runs in the middle of a statement and changes what the statement is working on.
+
+- With GCC 14 or later, programs that build a dictionary from two lists of the same function, such as `d = dict(zip(names, items))` with objects or lists as values, were refused: "the C compiler rejected the generated code". They compile now.
+- On Linux with GCC 14 or later, programs that import Python modules (`import python.sys`) were refused by the C compiler as well.
+- `zip(xs, grow(xs))` and `enumerate(xs, start(xs))`: the loop sees what the later argument did to the list, and `zip(d, learn(d))` no longer raises `RuntimeError`.
+- `for x, y in zip(obj.items, generator())`: when the generator gives `obj.items` another list or text, the loop goes on with the old one. It could read memory that was in use again.
+- `for w in words: out.append(f(words, w))`: when `f` makes `words` shorter, `out[4]` raises `IndexError` where it has to.
+- A method that runs before `super().__init__()` finds that the fields of the base class are missing.
+- `xs[f(x := y)] = x` and `d[(n := 1)] = n` store the old value of the variable.
+- `print(a, b)` works out all values first and then shows one after the other, also when a `__str__` prints something itself or raises.
+- An object whose `__next__` returns `None` does not end the loop.
+
+New test tool: `tests/tools/random_hooks.py` makes random programs with such code everywhere and compares them with CPython.
+
 ## 0.1.1, 27 December 2026
 
 Bug fixes. Programs and their speed stay the same; updating is recommended.

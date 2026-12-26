@@ -502,8 +502,10 @@ impl Gen<'_> {
                 let s = self.tmp();
                 let mut o = format!("({{ CySB {s}; cy_sb_init(&{s}); ");
                 let sep = self.ex(&v[0]);
-                // all arguments are evaluated before anything is shown, as in Python
-                let late = v[2..].iter().any(|x| self.eff(x) == 2) && v.len() > 3;
+                let out = if n == "print" { "cy_out" } else { "bg_err" };
+                // all arguments are evaluated before anything is shown, as in Python; showing one may run a __repr__ that changes what another one reads
+                let shows = v[2..].iter().any(|x| self.user_code(x.ty)) && v[2..].iter().any(|x| self.eff(x) > 0);
+                let late = (shows || v[2..].iter().any(|x| self.eff(x) == 2)) && v.len() > 3;
                 let mut vals = vec![];
                 for x in &v[2..] {
                     if !late && self.is_built(x) {
@@ -527,6 +529,10 @@ impl Gen<'_> {
                             _ => write!(o, "cy_sb_str(&{s}, {sep}); ").unwrap(),
                         }
                     }
+                    if self.user_code(x.ty) {
+                        // a __str__ that prints, or raises, does so behind what is shown already
+                        write!(o, "{out}({s}.p, {s}.len); {s}.len = 0; ").unwrap();
+                    }
                     if vals[i].is_empty() {
                         let was = std::mem::replace(&mut self.f.printing, true);
                         self.piece(&mut o, &format!("&{s}"), x);
@@ -544,8 +550,7 @@ impl Gen<'_> {
                         write!(o, "cy_sb_str(&{s}, {end}); ").unwrap()
                     }
                 }
-                let f = if n == "print" { "cy_out" } else { "bg_err" };
-                o + &format!("{f}({s}.p, {s}.len); }})")
+                o + &format!("{out}({s}.p, {s}.len); }})")
             }
             "str" | "repr" => {
                 if let Some(t) = self.front_num("", &v[0]) {

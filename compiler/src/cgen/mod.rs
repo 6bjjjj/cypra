@@ -157,6 +157,8 @@ pub struct Fun {
     /// The C variables of the text that the last loop source walks over: text, offset, size; and of the last counter
     pub walk: Option<(String, String, String)>,
     pub counter: Option<String>,
+    /// What the loop that is written now has read of its dictionaries before its first round, to be read again when the head of the loop has changed them
+    pub sizes_read: Vec<String>,
     /// Lists that the function returns, and the numbers of the variables that know how long they become
     pub returned: HashSet<LocalId>,
     pub rooms: HashMap<LocalId, u32>,

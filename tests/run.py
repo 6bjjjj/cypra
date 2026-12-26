@@ -27,7 +27,7 @@ exe = "cypra.exe" if os.name == "nt" else "cypra"
 cypra = str(Path(option("--cypra", os.environ.get("CYPRA", ROOT / "build/bin" / exe))).resolve())
 update = "--update" in args
 filters = [a for a in args if not a.startswith("-")]
-env = dict(os.environ, CYPRA_STD=str(ROOT / "std"), PYTHONIOENCODING="utf-8", NO_COLOR="1", CYPRA_WINDOW="hidden", CYPRA_AUDIO="off")
+env = dict(os.environ, CYPRA_STD=str(ROOT / "std"), PYTHONIOENCODING="utf-8", NO_COLOR="1", CYPRA_WINDOW="hidden", CYPRA_AUDIO="off", CYPRA_STRICT="1")
 
 @contextlib.contextmanager
 def slot():

@@ -585,7 +585,8 @@ impl Gen<'_> {
                     let (vt, kt, bt) = (self.cty(val), self.cty(k), self.cty(b.ty));
                     let n = self.tname(b.ty);
                     let (x, bx, ix) = (self.ex(v), self.ex(b), self.ex(i));
-                    if self.eff(v) == 0 {
+                    // d[(n := 1)] = n stores the old n
+                    if self.eff(v) == 0 && !exprs::has_walrus(b) && !exprs::has_walrus(i) {
                         writeln!(o, "{{ {bt} d_ = {bx}; {kt} k_ = {ix}; {n}_set(d_, k_, {x}); }}").unwrap();
                     } else {
                         let t = self.tmp();
@@ -597,7 +598,7 @@ impl Gen<'_> {
                     let ct = self.cty(t);
                     let x = self.ex(v);
                     let pl = self.place(p);
-                    if self.eff(v) == 0 {
+                    if self.eff(v) == 0 && !exprs::has_walrus(b) && !exprs::has_walrus(i) {
                         writeln!(o, "{pl} = {x};").unwrap();
                     } else {
                         let t = self.tmp();
@@ -888,7 +889,7 @@ impl Gen<'_> {
             sets.insert(l);
         });
         let sets = std::mem::replace(&mut self.f.loop_sets, sets);
-        let runs = srcs.iter().any(|s| self.runs_code(s));
+        let runs = srcs.iter().any(|s| self.runs_code(s)) || self.busy_sources(srcs);
         for s in srcs {
             if let (Src::List, false, false) = (s.kind, self.f.gen, runs) {
                 let stays = self.stays(&s.e[0], b);
@@ -932,6 +933,7 @@ impl Gen<'_> {
         let (mut conds, mut pre, mut steps) = (vec![], String::new(), vec![]);
         let idle = if e.is_empty() && marks.is_empty() { self.idle_chars(srcs, b) } else { None };
         let mut counts = vec![];
+        let outer = std::mem::take(&mut self.f.sizes_read);
         for (k, s) in srcs.iter().enumerate() {
             let from = pre.len();
             self.source(o, s, &mut conds, &mut pre, &mut steps);
@@ -941,6 +943,8 @@ impl Gen<'_> {
                 counts.extend(self.f.counter.take().map(|c| (c, v)));
             }
         }
+        // zip(d, learn(d)): what was put into d before the first round is no change during the loop
+        self.read_sizes(o, srcs, outer);
         self.presize(o, srcs, b, &conds);
         self.fill_few(o, srcs, b, &conds, &pre);
         let cond = if conds.is_empty() { "1".to_string() } else { conds.join(" && ") };
@@ -992,7 +996,7 @@ impl Gen<'_> {
         let (Some(k), Some(v), true) = (first(&kv), first(&vv), pre.lines().count() == 2) else { return };
         let (Some((i, n)), Some((j, m))) = (conds[0].split_once(" < "), conds[1].split_once(" < ")) else { return };
         let (id, name, kc, vc) = (self.id(), self.tname(d.ty), self.cty(kt), self.cty(vt));
-        writeln!(o, "{{ i64 few{id} = {n} - {i}; if ({m} - {j} < few{id}) few{id} = {m} - {j}; if (few{id} > 0 && few{id} <= CY_FEW) {{ const {kc}* names{id} = &{k}; const {vc}* vals{id} = &{v};").unwrap();
+        writeln!(o, "{{ i64 few{id} = {n} - {i}; if ({m} - {j} < few{id}) few{id} = {m} - {j}; if (few{id} > 0 && few{id} <= CY_FEW) {{ {kc} const* names{id} = &{k}; {vc} const* vals{id} = &{v};").unwrap();
         writeln!(o, "if ({name}_fill({dv}, names{id}, vals{id}, few{id})) {{ {kv} = names{id}[few{id} - 1]; {vv} = vals{id}[few{id} - 1]; {i} += few{id}; {j} += few{id}; }} }} }}").unwrap();
     }
 
@@ -1030,6 +1034,9 @@ impl Gen<'_> {
     }
     /// Does the program run code of its own, or another thread, when this source of a loop gives its next value?
     pub fn runs_code(&self, s: &LoopSrc) -> bool { matches!(s.kind, Src::Iter | Src::Chan) || s.kind == Src::File && self.other_code }
+    /// May an expression behind the first one in the head of a loop change what the first one has given, as in zip(xs, grow(xs))? Then length and place of a list are not known yet
+    /// when the code for it is written.
+    pub fn busy_sources(&self, srcs: &[LoopSrc]) -> bool { srcs.iter().flat_map(|s| &s.e).skip(1).any(|e| self.eff(e) >= 2) }
     /// `for x, y in zip(xs, numbers()):` takes x before the generator runs, which may change xs; and when the generator is at its end, x keeps the
     /// value of the round before. So the values that `source` has written behind `from` go into variables of their own as the last part of its condition.
     fn take_first(&mut self, o: &mut String, s: &LoopSrc, conds: &mut Vec<String>, pre: &mut String, from: usize) {
@@ -1246,9 +1253,11 @@ impl Gen<'_> {
                 let d = self.hidden(o, &ct, Some(s.e[0].ty), &x);
                 let i = self.hidden(o, "i64", None, "0");
                 let c = self.hidden(o, "i64", None, &format!("{d}->h.flags"));
+                self.f.sizes_read.push(format!("{c} = {d}->h.flags;\n"));
                 let loc = self.loc(sp);
                 let what = if s.kind == Src::Set { "\"Set changed size during iteration\"".into() } else {
                     let m = self.hidden(o, "i64", None, &format!("{d}->count"));
+                    self.f.sizes_read.push(format!("{m} = {d}->count;\n"));
                     format!("{d}->count != {m} ? \"dictionary changed size during iteration\" : \"dictionary keys changed during iteration\"")
                 };
                 conds.push(format!("({{ if (CY_UNLIKELY({d}->h.flags != (u32){c})) cy_raise(CY_E_RUNTIME, {loc}, {what}); ({i} = {n}_next({d}, {i})) >= 0; }})"));

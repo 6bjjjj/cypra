@@ -63,7 +63,7 @@ static CY_FN __attribute__((noinline)) i64 D_(long_)(D* d, K key, u64* hash) {
 #ifndef CY_SET_MODE_
 /* `for k, v in zip(keys, vals): d[k] = v` with 0 < n <= CY_FEW rounds and a table that never had an entry: it gets room for n of them, and
    they are written without looking at the table again for each one. false: nothing has been done, the loop has to do it. */
-static CY_FN __attribute__((noinline)) bool D_(fill)(D* d, const K* keys, const V* vals, i64 n) {
+static CY_FN __attribute__((noinline)) bool D_(fill)(D* d, K const* keys, V const* vals, i64 n) {
   if (!d || d->cap != 0) return false;
   for (i64 i = 0; i < n; i++) if (CY_UNLIKELY(!cy_s_short(keys[i]))) return false;
   E* const ents = (E*)((char*)cy_alloc(8 + (size_t)n * sizeof(E), E_TID) + 8);

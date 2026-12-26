@@ -214,12 +214,11 @@ def _iter(xs):
 # Adapts an object with __next__ (which raises StopIteration at the end) to a loop source.
 def _drive(it):
     while True:
-        v = None
         try:
             v = it.__next__()
         except StopIteration:
             return
-        yield v!
+        yield v
 
 # The place in a tuple of n elements
 # The number n as a byte, for `n in data`

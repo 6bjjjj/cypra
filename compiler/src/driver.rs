@@ -517,6 +517,12 @@ fn opt_flags(f: &Flags) -> Vec<&'static str> {
     // The same instructions can take half as long again only because they begin at another address, which changes with every edit anywhere in a program:
     // measured with draw.line, 4380 and 6543 ns.
     v.extend(["-falign-functions=64", "-falign-loops=32"]);
+    // From version 14 on gcc refuses pointers of different types, such as two that differ only in where a `const` stands. That is a fault of ours, but no
+    // reason to refuse a program. The tests ask every version for the refusal.
+    if std::env::var_os("CYPRA_STRICT").is_none() { v.push("-Wno-incompatible-pointer-types"); } else {
+        v.retain(|o| *o != "-w");
+        v.extend(["-Werror=incompatible-pointer-types", "-Werror=int-conversion", "-Werror=implicit-function-declaration"]);
+    }
     if f.debug {
         v.extend(["-O0", "-g"]);
     } else if f.fast {

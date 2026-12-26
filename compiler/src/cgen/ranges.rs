@@ -1329,7 +1329,8 @@ impl Ranges<'_, '_> {
             return None;
         }
         let c = self.g.expr_changes(&v[1]);
-        if c.unknown || c.sizes.contains(&self.g.c.t.sh(v[0].ty)) {
+        // the list that the loop walks over may get longer or shorter, too
+        if c.unknown || c.sizes.contains(&self.g.c.t.sh(v[0].ty)) || src.kind == Src::List && c.sizes.contains(&self.g.c.t.sh(src.e[0].ty)) {
             return None;
         }
         let rounds = match src.kind {
