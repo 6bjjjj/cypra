@@ -141,6 +141,7 @@ impl Gen<'_> {
         stmts::deep(b, &mut |e| match &e.k {
             TX::Op(n, v) if RESIZES.contains(n) => {
                 c.borrow_mut().allocates = true;
+                c.borrow_mut().unknown |= self.compares(n, v);
                 hit.set(hit.get() || !known(n, v) && self.may_be_same(&v[0], list));
             }
             _ => self.expr_change(&mut c.borrow_mut(), e),
@@ -149,6 +150,8 @@ impl Gen<'_> {
         self.add_calls(&mut c);
         (!hit.get() && !c.unknown && !c.sizes.contains(&self.c.t.sh(list.ty))).then_some(c.allocates)
     }
+    /// Does this operation, which changes a list, call methods of the program: __eq__ in xs.remove(x), __lt__ in xs.sort()?
+    fn compares(&self, n: &str, v: &[TE]) -> bool { matches!(n, "list.remove" | "list.sort" | "list.sort_by") && v.iter().any(|x| self.user_code(x.ty) || matches!(self.c.t.k(x.ty), TyK::Fn(..) | TyK::Item(_))) }
     /// A method of an element of `list` gets its address. Can the element move before the method ends, because its list gets longer?
     pub fn element_moves(&self, list: &TE, method: InstId, args: &[&TE]) -> bool {
         let t = self.c.t.sh(list.ty);
@@ -161,7 +164,10 @@ impl Gen<'_> {
         let c = std::cell::RefCell::new(Changes::default());
         let lists = std::cell::RefCell::new(Vec::<*const TE>::new());
         stmts::deep(b, &mut |e| match &e.k {
-            TX::Op(n, v) if RESIZES.contains(n) || WRITES.contains(n) && *n != "list.ptr" => lists.borrow_mut().push(&v[0]),
+            TX::Op(n, v) if RESIZES.contains(n) || WRITES.contains(n) && *n != "list.ptr" => {
+                c.borrow_mut().unknown |= self.compares(n, v);
+                lists.borrow_mut().push(&v[0]);
+            }
             _ => self.expr_change(&mut c.borrow_mut(), e),
         }, &mut |s| match &s.k {
             SX::Set(TE { k: TX::Index(l, _), .. }, _) | SX::Aug(TE { k: TX::Index(l, _), .. }, ..) if matches!(self.c.t.k(l.ty), TyK::List(_)) => lists.borrow_mut().push(&**l),

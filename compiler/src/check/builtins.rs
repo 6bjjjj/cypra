@@ -801,6 +801,13 @@ impl Checker {
                 if matches!(self.t.k(v.ty), TyK::Iter(_) | TyK::File) {
                     return Ok(v); // a file is its own iterator
                 }
+                // an object gives its own iterator, which has not run yet
+                let v = if self.adt(v.ty).is_some() && !self.is_named(v.ty) && self.is_vartuple(v.ty).is_none() && self.find_method(v.ty, "__iter__")?.is_some() {
+                    let r = self.method_call(fx, v, "__iter__", &[], None, sp)?;
+                    if matches!(self.t.k(r.ty), TyK::Iter(_)) { return Ok(r); }
+                    if self.adt(r.ty).is_some() && self.find_method(r.ty, "__next__")?.is_some() { return self.drive(fx, r); }
+                    r
+                } else { v };
                 let v = if matches!(self.t.k(v.ty), TyK::List(_)) { v } else { self.to_list(fx, v, sp)? };
                 let Some(Sym::Func(f)) = self.modules[self.prelude].names.get("_iter").cloned() else { panic!("prelude lacks _iter") };
                 self.call_def(fx, &f, self.prelude, None, calls::te_args(vec![v]), None, sp)?
@@ -1443,6 +1450,15 @@ impl Checker {
         self.call_def(fx, &d, self.prelude, None, calls::te_args(vec![r]), None, sp)
     }
 
+    /// Is this an object, or a tuple or list with some in it, whose comparison may call a method of the program?
+    fn compared_by_program(&self, t: Ty) -> bool {
+        match self.t.k(t) {
+            TyK::Adt(..) => true,
+            TyK::Tuple(v) => v.iter().any(|x| self.compared_by_program(*x)),
+            TyK::List(x) | TyK::Opt(x) => self.compared_by_program(*x),
+            _ => false,
+        }
+    }
     fn min_max(&mut self, fx: &mut Fx, n: &str, args: &[Arg], sp: Span) -> Res<TE> {
         let (pos, kw) = self.kwargs(args, &["key", "default"], n)?;
         let less = n == "min";
@@ -1499,15 +1515,19 @@ impl Checker {
             if let Some(d) = kw.get("default") {
                 let src = format!("_b = None\nfor _x in it:\n    if _b is None or {c}: _b = _x\n_d = d\nif _b is not None: _d = _b\n_d");
                 self.template(fx, &src, &[("it", it), ("d", (*d).clone())], None, sp)?
-            } else if self.lazy(&it) {
-                let src = format!("_b = None\nfor _x in it:\n    if _b is None or {c}: _b = _x\nif _b is None: {raise}\n_b");
-                self.template(fx, &src, &[("it", it)], None, sp)?
             } else {
-                let v = self.value(fx, &it, None)?;
-                let v = if matches!(self.t.k(v.ty), TyK::List(_)) { v } else { self.to_list(fx, v, sp)? };
-                let l = self.bind(fx, v, &mut pre)?;
-                let src = format!("if len(it) == 0: {raise}\n_b = it[0]\nfor _x in it:\n    if {c}: _b = _x\n_b");
-                self.template(fx, &src, &[("it", l)], None, sp)?
+                // every element once, and the first one is compared with nobody
+                let once = format!("_b = None\nfor _x in it:\n    if _b is None or {c}: _b = _x\nif _b is None: {raise}\n_b");
+                if self.lazy(&it) { self.template(fx, &once, &[("it", it)], None, sp)? } else {
+                    let v = self.value(fx, &it, None)?;
+                    let v = if matches!(self.t.k(v.ty), TyK::List(_)) { v } else { self.to_list(fx, v, sp)? };
+                    let own = matches!(self.t.k(v.ty), TyK::List(x) if self.compared_by_program(*x));
+                    let l = self.bind(fx, v, &mut pre)?;
+                    // numbers and texts do not notice that the first one meets itself, and this loop is quicker
+                    let src = if own { format!("if len(it) == 0: {raise}\n_b = it[0]\n_first = True\nfor _x in it:\n    if _first: _first = False\n    elif {c}: _b = _x\n_b") }
+                        else { format!("if len(it) == 0: {raise}\n_b = it[0]\nfor _x in it:\n    if {c}: _b = _x\n_b") };
+                    self.template(fx, &src, &[("it", l)], None, sp)?
+                }
             }
         };
         fx.leave_names(names);

@@ -888,8 +888,9 @@ impl Gen<'_> {
             sets.insert(l);
         });
         let sets = std::mem::replace(&mut self.f.loop_sets, sets);
+        let runs = srcs.iter().any(|s| self.runs_code(s));
         for s in srcs {
-            if let (Src::List, false) = (s.kind, self.f.gen) {
+            if let (Src::List, false, false) = (s.kind, self.f.gen, runs) {
                 let stays = self.stays(&s.e[0], b);
                 self.f.still.extend(stays.map(|gc| (s as *const LoopSrc, gc)));
             }
@@ -931,8 +932,10 @@ impl Gen<'_> {
         let (mut conds, mut pre, mut steps) = (vec![], String::new(), vec![]);
         let idle = if e.is_empty() && marks.is_empty() { self.idle_chars(srcs, b) } else { None };
         let mut counts = vec![];
-        for s in srcs {
+        for (k, s) in srcs.iter().enumerate() {
+            let from = pre.len();
             self.source(o, s, &mut conds, &mut pre, &mut steps);
+            if srcs[k + 1..].iter().any(|s| self.runs_code(s)) { self.take_first(o, s, &mut conds, &mut pre, from); }
             if let (Some(_), Src::Count) = (idle, s.kind) {
                 let v = s.vars.first().filter(|v| **v != u32::MAX).map(|v| self.var(*v));
                 counts.extend(self.f.counter.take().map(|c| (c, v)));
@@ -1023,6 +1026,41 @@ impl Gen<'_> {
             TX::None => Some((s, -1)),
             TX::Str(c) if c.len() == 1 && c.is_ascii() => Some((s, c.as_bytes()[0] as i32)),
             _ => None,
+        }
+    }
+    /// Does the program run code of its own, or another thread, when this source of a loop gives its next value?
+    pub fn runs_code(&self, s: &LoopSrc) -> bool { matches!(s.kind, Src::Iter | Src::Chan) || s.kind == Src::File && self.other_code }
+    /// `for x, y in zip(xs, numbers()):` takes x before the generator runs, which may change xs; and when the generator is at its end, x keeps the
+    /// value of the round before. So the values that `source` has written behind `from` go into variables of their own as the last part of its condition.
+    fn take_first(&mut self, o: &mut String, s: &LoopSrc, conds: &mut Vec<String>, pre: &mut String, from: usize) {
+        if !matches!(s.kind, Src::List | Src::RevList | Src::DictKeys | Src::DictVals | Src::DictItems | Src::Set) { return; }
+        let text = pre.split_off(from);
+        let mut now = String::new();
+        for line in text.lines() {
+            let found = s.vars.iter().filter(|v| **v != u32::MAX).find_map(|v| {
+                let x = line.strip_prefix(&self.var(*v))?.strip_prefix(" = ")?.strip_suffix(';')?;
+                Some((*v, x.to_string()))
+            });
+            let Some((v, x)) = found else {
+                writeln!(pre, "{line}").unwrap();
+                continue;
+            };
+            let h = self.blank(o, self.f.locals[v as usize].ty);
+            write!(now, "{h} = {x}; ").unwrap();
+            writeln!(pre, "{} = {h};", self.var(v)).unwrap();
+        }
+        if !now.is_empty() { conds.push(format!("({{ {now}true; }})")); }
+    }
+    /// A hidden variable of this type without a value of the program
+    fn blank(&mut self, o: &mut String, t: Ty) -> String {
+        let ct = self.cty(t);
+        if self.f.gen {
+            let n = format!("h{}", self.id());
+            self.f.frame.push((ct, n.clone(), Some(t)));
+            format!("g->{n}")
+        } else {
+            let z = if self.zero(t) == "0" { "0" } else { "{0}" };
+            self.hidden(o, &ct, Some(t), z)
         }
     }
     /// Writes what comes in front of a loop. Returns the names of its counter and limit, if it has some. See `source`, which adds what a shared
@@ -1236,16 +1274,9 @@ impl Gen<'_> {
                 let direct = self.direct_generator(&s.e[0]);
                 let (x, next) = direct.map_or_else(|| (self.ex(&s.e[0]), None), |(x, f)| (x, Some(f)));
                 let TyK::Iter(t) = self.k(s.e[0].ty) else { unreachable!() };
-                let (ct, yt) = (self.cty(s.e[0].ty), self.cty(t));
+                let ct = self.cty(s.e[0].ty);
                 let it = self.hidden(o, &ct, Some(s.e[0].ty), &x);
-                let z = if self.zero(t) == "0" { "0" } else { "{0}" };
-                let y = if self.f.gen {
-                    let n = format!("h{}", self.id());
-                    self.f.frame.push((yt.clone(), n.clone(), Some(t)));
-                    format!("g->{n}")
-                } else {
-                    self.hidden(o, &yt, Some(t), z)
-                };
+                let y = self.blank(o, t);
                 conds.push(next.map_or_else(|| self.next_of(t, &it, &y), |f| format!("{f}({it}, &{y})")));
                 if let Some(v) = var(self, 0) {
                     writeln!(pre, "{v} = {y};").unwrap();

@@ -610,7 +610,10 @@ static __attribute__((noinline, no_sanitize_address)) void mark_conservative(CyH
 /* Starts at the frame of this function: on aarch64 the registers that collect() saved lie below its local variables.
    `regs` holds the others and is part of the range. noipa: nobody may conclude that the stack is not read here. */
 static __attribute__((noipa)) void mark_stack(CyHeap* h, const CyJmp* regs) {
-  mark_conservative(h, (const char*)__builtin_frame_address(0), cy_th.stack_base);
+  /* From here on, not from `regs` on, cy_sweep_stack() has to clear: a word between the two would be read by each collection and never go away. */
+  cy_th.low = __builtin_frame_address(0);
+  cy_th.low_fiber = cy_th.fiber;
+  mark_conservative(h, cy_th.low, cy_th.stack_base);
 }
 
 /* ------------------------------------------------------------------ collection */
@@ -804,8 +807,6 @@ static __attribute__((noinline)) void collect(CyHeap* h) {
   clear_marks(h);
   h->sp = 0;
   h->overflow = false;
-  cy_th.low = (char*)&regs;
-  cy_th.low_fiber = cy_th.fiber;
   cy_th.collections++;
   mark_stack(h, &regs);
   mark_conservative(h, (const char*)&cy_th.extra, (const char*)(&cy_th.extra + 1));

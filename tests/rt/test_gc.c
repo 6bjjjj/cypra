@@ -565,6 +565,12 @@ static __attribute__((noinline)) void test_sweep(void) {
   for (int k = 0; k < 10; k++) { lengthen(50000); collect_above(); cy_sweep_stack(); }
   CHECK(cy_gc_live_bytes() < before + 2 * 50000 * 64); /* at most the nodes since the last time, whose addresses lengthen() may have left */
   root = NULL;
+  /* The same with the frames of the collector itself where the address lies: they do not write all of their words either. */
+  collect_clean();
+  leave_address();
+  for (int k = 0; k < 10; k++) { lengthen(50000); cy_gc_collect(); cy_sweep_stack(); }
+  CHECK(cy_gc_live_bytes() < before + 2 * 50000 * 64);
+  root = NULL;
 }
 /* The exception raised last can be asked for after the region in which it was raised and caught. */
 static __attribute__((noinline)) void raise_and_catch(void) {

@@ -1227,7 +1227,7 @@ impl Ranges<'_, '_> {
         assigned(b, &mut |l| set.push(l));
         let grown = self.append_loop(srcs, b, &vals, &limits, &set);
         let entry = self.st.clone();
-        let runs = srcs.iter().any(|s| matches!(s.kind, Src::Iter | Src::Chan));
+        let runs = srcs.iter().any(|s| self.g.runs_code(s));
         let (exit, breaks) = self.rounds(s, entry, |me| {
             if runs {
                 // other code runs until the next value is there, or until it is certain that there is none
@@ -1266,7 +1266,9 @@ impl Ranges<'_, '_> {
     fn next_value(&mut self, srcs: &[LoopSrc], src: &LoopSrc, vals: &[Val], limits: &[Val], set: &[LocalId]) {
         let Some(&v) = src.vars.first() else { return };
         // the list in a variable that the loop does not assign to
-        let kept = |me: &Self, e: &TE| if let TX::Local(l) = e.k { Some(l).filter(|l| me.measured(*l) && !set.contains(l)) } else { None };
+        // (a generator beside it may have changed the list after its element was taken)
+        let runs = srcs.iter().any(|s| self.g.runs_code(s));
+        let kept = |me: &Self, e: &TE| if let TX::Local(l) = e.k { Some(l).filter(|l| !runs && me.measured(*l) && !set.contains(l)) } else { None };
         match src.kind {
             Src::Range | Src::RevRange => {
                 limits.iter().chain(&vals[..2]).for_each(|v| self.tested_end(v, set));

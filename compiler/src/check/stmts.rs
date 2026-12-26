@@ -854,7 +854,8 @@ impl Checker {
                         }
                         let (mut out, mut held) = (vec![], vec![]);
                         // a, b = [0.0] * 8, [0.0] * 8: nothing on the right uses these variables, so each value goes straight into its own
-                        let apart = ts.iter().all(|t| match &t.kind {
+                        // (inside of a try a handler could see that the first one is set when a later one raises)
+                        let apart = (fx.try_depth == 0 || vs[1..].iter().all(cannot_raise)) && ts.iter().all(|t| match &t.kind {
                             EK::Name(n) => !self.is_global_scope(fx, n) && fx.names.get(n).is_none_or(|l| fx.is_private(*l)) && !vs.iter().any(|v| syntax::uses_name(v, n)),
                             _ => false,
                         });
@@ -2098,13 +2099,17 @@ impl Checker {
 
     /// Objects with `__next__` raising StopIteration: adapt through a prelude generator.
     fn next_source(&mut self, fx: &mut Fx, v: TE, out: &mut Vec<LoopSrc>) -> Res<Shape> {
+        let r = self.drive(fx, v)?;
+        self.value_source(fx, r, out)
+    }
+    /// An iterator that calls the `__next__` of this object
+    pub fn drive(&mut self, fx: &mut Fx, v: TE) -> Res<TE> {
         let sp = v.sp;
         if self.find_method(v.ty, "__next__")?.is_none() {
             return err(sp, format!("{} is not an iterator: it has no __next__", self.t.show(v.ty)));
         }
         let Some(Sym::Func(f)) = self.modules[self.prelude].names.get("_drive").cloned() else { panic!("prelude lacks _drive") };
-        let r = self.call_def(fx, &f, self.prelude, None, calls::te_args(vec![v]), None, sp)?;
-        self.value_source(fx, r, out)
+        self.call_def(fx, &f, self.prelude, None, calls::te_args(vec![v]), None, sp)
     }
 
     /// Any iterable value as a new list.
@@ -3530,6 +3535,16 @@ fn only_names(t: &Expr) -> bool {
     }
 }
 /// A number, a text or a function: it does not matter when it is evaluated
+/// Values that are there without anything that could fail
+fn cannot_raise(e: &Expr) -> bool {
+    match &e.kind {
+        EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Bool(_) | EK::None => true,
+        EK::List(v) | EK::Tuple(v) => v.iter().all(cannot_raise),
+        EK::Dict(v) => v.is_empty(),
+        EK::Paren(x) => cannot_raise(x),
+        _ => false,
+    }
+}
 fn is_simple(e: &Expr) -> bool {
     match &e.kind {
         EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bool(_) | EK::None | EK::Lambda(_) => true,
