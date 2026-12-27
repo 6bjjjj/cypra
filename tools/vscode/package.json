@@ -2,7 +2,7 @@
   "name": "cypra",
   "displayName": "Cypra",
   "description": "The Cypra programming language: highlighting, types on hover, errors while typing, completion, formatting, run and test.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "cypra",
   "license": "MIT",
   "homepage": "https://github.com/6bjjjj/cypra",

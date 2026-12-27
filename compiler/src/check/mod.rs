@@ -342,6 +342,8 @@ pub struct Checker {
     pub globals: Vec<Global>,
     pub classes: Vec<ClassEntry>,
     pub class_insts: Vec<ClassInst>,
+    /// Methods of structs that are being asked whether they give back a part of the struct (copies.rs)
+    handing: Vec<(Ty, String)>,
     pub class_map: HashMap<Ty, usize>,
     pub items: Vec<Item>,
     pub item_map: HashMap<usize, u32>,
@@ -588,7 +590,7 @@ impl Checker {
     pub fn new() -> Checker {
         Checker {
             t: Types::new(), modules: vec![], order: vec![], prelude: 0, aliases: vec![], globals: vec![], classes: vec![],
-            class_insts: vec![], class_map: HashMap::new(), items: vec![], item_map: HashMap::new(), insts: vec![],
+            class_insts: vec![], handing: vec![], class_map: HashMap::new(), items: vec![], item_map: HashMap::new(), insts: vec![],
             inst_map: HashMap::new(), virts: vec![], undecided: vec![], virt_map: HashMap::new(), externs: vec![], extern_map: HashMap::new(),
             inits: vec![], tests: vec![], pending_tests: vec![], needs: vec![], checking: vec![], need_done: HashMap::new(), dunders: HashMap::new(), changed_structs: HashSet::new(),
             was_class: HashSet::new(), remarks: vec![], nones: HashMap::new(), uses_threads: false, uses_python: false, spreads: HashMap::new(), literals: HashMap::new(), counter: 0,

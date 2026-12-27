@@ -496,9 +496,9 @@ There is no `unsafe`; the only way out of the guarantees is `extern`.
 * The check covers what a program does itself and what the library does for it. It cannot see into `extern` functions of the program: a loop that hands them a shared list has to
   know what they do. A loop on the graphics card with `@gpu(races=True)` gives up the check by its own word.
 * `t = spawn f(a, b)` runs `f` on a new thread with its own heap: arguments, captured variables and result are deep-copied. `t.join()` returns the result
-  or re-raises; `t.done()` asks. Spawned code may read globals only when they are constants (assigned once, and either of an immutable type or a
-  list, dict or set of plain values that the whole program only looks into; else compile error), and files
-  or running generators cannot be sent. The program ends with its main thread: a task that was never joined is cut off, and its exception is reported when the program ends.
+  or re-raises; `t.done()` asks. Spawned code may read a global only when it is a constant: assigned once, before the task starts, and neither
+  the variable nor an object that it leads to changes while the task may be running, under whatever name. Everything else is a compile error; so are some programs of which the
+  compiler cannot tell (it does not ask whether a task has ended by then): pass the value as an argument. Files or running generators cannot be sent. The program ends with its main thread: a task that was never joined is cut off, and its exception is reported when the program ends.
   `sys.exit()` in a task ends the program, too, but without the functions of `atexit`: they belong to the main thread.
 * `ch = Channel[int](capacity)` (default 64); `ch.send(v)` waits while it is full, `ch.recv() -> T?` (`None` once closed and drained), `ch.try_recv() -> T?` (`None` when nothing is waiting), `len(ch)` (messages waiting), `ch.close()`,
   `for v in ch`. Sending on a closed channel raises `RuntimeError`.

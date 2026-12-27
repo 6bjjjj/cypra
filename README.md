@@ -148,7 +148,7 @@ The `@gpu` decorator tells Cypra to execute eligible `parallel for` loops on the
 
 There is no separate kernel declaration in this example. Supported operations and GPU restrictions are documented in the [GPU guide](docs/games/gpu.md).
 
-For CPU concurrency, Cypra also provides `spawn` and channels. Conflicting accesses in parallel code are compile errors: the gap that the race checker of 0.1 had is closed in 0.2.0. Where only the running program can tell whether two names mean the same list, the loop looks before it starts and raises `RuntimeError` or runs its iterations in order. `extern` functions and `@gpu(races=True)` are outside of this. If a data race gets through anyway, it is a bug that we want to know about. See the [specification](docs/SPEC.md#11-concurrency-without-data-races).
+For CPU concurrency, Cypra also provides `spawn` and channels. Conflicting accesses in parallel code are compile errors: 0.2.0 and 0.2.2 close the gaps that are known of in earlier versions. Where only the running program can tell whether two names mean the same list, the loop looks before it starts and raises `RuntimeError` or runs its iterations in order. `extern` functions and `@gpu(races=True)` are outside of this. If a data race gets through anyway, it is a bug that we want to know about. See the [specification](docs/SPEC.md#11-concurrency-without-data-races).
 
 ## Benchmarks
 
@@ -307,7 +307,8 @@ The following checks were completed before this release:
 
 | Check | Result |
 |---|---|
-| complete test suite, Windows (0.2.1) / Linux (0.1.2) | 1,047 of 1,047 / 988 of 988 |
+| complete test suite, Windows / Linux | 1,224 of 1,224 / 1,223 of 1,223 |
+| random programs in which a task reads a global variable while others change, 500 programs, Linux | 105 with a data race: all refused; 337 of 395 without one: accepted |
 | the same programs with loops on all cores (`--cores`), Linux, 0.1.2 | 968 of 968 |
 | a garbage collection at every allocation (less often where that takes too long), 817 programs, Linux | no wrong result |
 | damaged input for every parser of the library, 24 runs, half of them under the address sanitizer | no crash |

@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub mod regions;
 pub mod cores;
+mod flows;
+mod when;
 pub mod order;
 
 type Bits = u64;
@@ -130,7 +132,9 @@ struct Fx<'a> {
     touched: HashSet<u32>,
     /// The loops that are looked at now belong to the library: it divides its lists between the iterations itself
     library: bool,
-    /// Global variables in which a method changes a struct: they are not constants, whatever their type
+    /// Global variables that are assigned while a task may be running, with these tasks
+    while_running: HashMap<u32, BTreeSet<InstId>>,
+    /// Global variables with a struct that is changed where it lies while a task may be running: they are not constants, whatever their type
     in_place: HashSet<u32>,
     /// Regions of module-level code: global variables that count as local ones there
     as_locals: HashMap<u32, LocalId>,
@@ -193,7 +197,7 @@ pub fn check(c: &mut Checker) -> Res<()> {
     if !c.uses_threads {
         return Ok(());
     }
-    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), library: false, as_locals: HashMap::new(), apart: false, values: None };
+    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), while_running: HashMap::new(), library: false, as_locals: HashMap::new(), apart: false, values: None };
     f.link_globals();
     f.find_frozen();
     for library in [true, false] {
@@ -262,6 +266,13 @@ pub fn check(c: &mut Checker) -> Res<()> {
             return Err(Error::new(sp, format!("spawned code uses the global variable '{name}', which other threads may change"))
                 .hint("pass the value as an argument; only constants (assigned once, immutable type) are visible to other threads")
                 .note("it is used here", *at));
+        }
+        // a constant for everybody, but it gets its value only when this task may be running already
+        let late = if f.while_running.values().any(|v| v.contains(&i)) { let m = f.mentions(i); f.while_running.iter().filter(|(g, v)| v.contains(&i) && m.contains(g)).map(|x| *x.0).min() } else { None };
+        if let Some(g) = late {
+            let (name, at) = (f.c.globals[g as usize].name.clone(), f.c.globals[g as usize].span);
+            return Err(Error::new(sp, format!("spawned code uses the global variable '{name}', which other threads may change"))
+                .hint("give it its value before the first task starts, or pass the value as an argument").note("it may be assigned while the task is running", at));
         }
     }
     Ok(())
@@ -627,42 +638,6 @@ impl Fx<'_> {
         }).collect()
     }
 
-    /// Global variables with a struct that is changed where it lies: `g.n += 1`, `POINTS[0].move(1)`, `PAIR[0].name = "x"`. The variable itself is assigned only once.
-    fn changed_in_place(&mut self, runs: &HashSet<InstId>) -> HashSet<u32> {
-        fn root(e: &TE) -> Option<u32> {
-            match &e.k {
-                TX::Global { id, .. } => Some(*id),
-                TX::Index(b, _) | TX::Field(b, ..) | TX::Unwrap(b, _) | TX::Cast(b, _) | TX::TupleGet(b, _) | TX::VariantField(b, ..) => root(b),
-                TX::Op("local.checked", a) => root(&a[0]),
-                _ => None,
-            }
-        }
-        let (mut out, mut set, mut calls): (HashSet<u32>, HashSet<u32>, Vec<(u32, InstId)>) = Default::default();
-        for i in runs {
-            walk::deep(&self.c.insts[*i as usize].body.stmts, &mut |e| match &e.k {
-                TX::Call(j, a) => calls.extend(a.first().and_then(root).map(|g| (g, *j))),
-                TX::CallItem(j, env, _) if self.c.insts[*j as usize].item.is_none() => calls.extend(root(env).map(|g| (g, *j))),
-                _ => {}
-            }, &mut |s| if let SX::Set(p, _) | SX::Aug(p, ..) = &s.k {
-                if !matches!(p.k, TX::Global { .. }) {
-                    set.extend(root(p));
-                }
-            });
-        }
-        // (what is stored into a list or an object shows in the summaries of the functions)
-        for g in set {
-            if !self.mutable(self.c.globals[g as usize].ty) {
-                out.insert(g);
-            }
-        }
-        for (g, j) in calls {
-            if self.self_by_ptr(j) && self.summary(j).all() & own_bit(0) != 0 {
-                out.insert(g);
-            }
-        }
-        out
-    }
-
     fn find_frozen(&mut self) {
         // the functions that can run: one that nobody calls changes nothing
         let mut runs: HashSet<InstId> = HashSet::new();
@@ -674,38 +649,40 @@ impl Fx<'_> {
                 todo.extend(self.callees(i));
             }
         }
-        self.in_place = self.changed_in_place(&runs);
+        let when = self.when(&runs);
+        self.in_place = when.in_place.keys().copied().collect();
+        self.while_running = when.assigned.clone();
         self.sums.clear(); // their lists of globals change
         let mut read = self.only_read(&runs);
         read.retain(|g| !self.in_place.contains(g));
-        self.frozen.extend(read);
-        let mut changed: Vec<Ty> = vec![];
         for i in 0..self.c.insts.len() {
-            if self.c.insts[i].name == "<default>" || !runs.contains(&(i as InstId)) {
-                continue;
-            }
-            for (t, bits) in self.summary(i as InstId).mutates {
-                if bits & SHARED != 0 {
-                    match t {
-                        Some(t) if t == UNIT => {}
-                        Some(t) if !changed.contains(&t) => changed.push(t),
-                        Some(_) => {}
-                        None => {
-                        self.sums.clear();
-                        return;
-                    }
-                    }
-                }
+            if self.c.insts[i].name != "<default>" && runs.contains(&(i as InstId)) {
+                self.summary(i as InstId); // notes in `touched` what changes by its name
             }
         }
+        let mut good: Vec<u32> = vec![];
         for g in 0..self.c.globals.len() {
             let t = self.c.globals[g].ty;
-            let group = self.links.get(&(g as u32)).copied().unwrap_or(g as u32);
-            let by_name = self.touched.iter().any(|x| self.links.get(x).copied().unwrap_or(*x) == group);
-            if self.c.globals[g].writes <= 1 && !by_name && !self.in_place.contains(&(g as u32)) && self.reach_types(t).is_some() && !changed.iter().any(|m| self.may_be_in(Some(*m), t)) {
-                self.frozen.insert(g as u32);
+            let g = g as u32;
+            if self.touched.contains(&g) || self.in_place.contains(&g) {
+                continue;
+            }
+            if read.contains(&g) || self.c.globals[g as usize].writes <= 1 && self.mutable(t) && self.reach_types(t).is_some() {
+                good.push(g);
             }
         }
+        // An object in it may change through another variable, or without any name: `for r in ROWS: r.append(1)`. That matters while a task is running that knows this variable.
+        let mut ask: Vec<(u32, BTreeSet<InstId>)> = vec![];
+        if !good.is_empty() && !when.all.is_empty() {
+            let knows: Vec<(InstId, HashSet<u32>)> = when.all.iter().map(|i| (*i, self.mentions(*i))).collect();
+            ask = good.iter().map(|g| (*g, knows.iter().filter(|x| x.1.contains(g)).map(|x| x.0).collect::<BTreeSet<_>>())).filter(|x| !x.1.is_empty()).collect();
+        }
+        if !ask.is_empty() {
+            let flows = self.flows(&runs, &when, &ask);
+            let bad: HashSet<u32> = ask.into_iter().filter(|(g, tasks)| flows.as_ref().is_none_or(|f| f.lost.contains(g) || !f.marked(*g).is_disjoint(tasks))).map(|x| x.0).collect();
+            good.retain(|g| !bad.contains(g));
+        }
+        self.frozen.extend(good);
         self.sums.clear(); // their lists of globals change
     }
 
@@ -766,7 +743,7 @@ impl Fx<'_> {
     fn makes_copy(&self, e: &TE) -> bool {
         match &e.k {
             TX::Slice(..) => true,
-            TX::Op(n, _) => !TAKES_ELEMENT.contains(n) && *n != "local.checked" && !n.starts_with("py."),
+            TX::Op(n, _) => !TAKES_ELEMENT.contains(n) && !matches!(*n, "local.checked" | "generator.part") && !n.starts_with("py."),
             _ => false,
         }
     }
@@ -973,6 +950,16 @@ impl Fx<'_> {
         ts.into_iter().any(|x| x == self.c.t.sh(m) || (class && self.c.adt(x).is_some() && (self.c.is_sub(m, x).unwrap_or(true) || self.c.is_sub(x, m).unwrap_or(true))))
     }
 
+    /// A generator that goes on may change what it has given away: with it all types change that it yields.
+    fn also_changed(&mut self, ty: Option<Ty>) -> Vec<Option<Ty>> {
+        let Some(t) = ty.map(|t| self.c.t.sh(t)) else { return vec![None] };
+        let TyK::Iter(x) = *self.c.t.k(t) else { return vec![Some(t)] };
+        match self.reach_types(x) {
+            Some(v) => v.into_iter().map(Some).chain([Some(t)]).collect(),
+            None => vec![None],
+        }
+    }
+
     /// Records that the object `e` (or something it leads to) changes.
     fn mutate_at(&mut self, cx: &mut Cx, o: Bits, e: &TE, ty: Option<Ty>, what: &str, sp: Span) {
         if o & SHARED != 0 {
@@ -993,8 +980,9 @@ impl Fx<'_> {
             cx.sum.why = Some((what.to_string(), sp));
         }
         if o != 0 {
-            let ty = ty.map(|t| self.c.t.sh(t));
-            *cx.sum.mutates.entry(ty).or_default() |= o;
+            for ty in self.also_changed(ty) {
+                *cx.sum.mutates.entry(ty).or_default() |= o;
+            }
         }
     }
 

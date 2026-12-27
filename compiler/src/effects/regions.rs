@@ -123,7 +123,7 @@ pub fn find(c: &mut Checker, known: &[InstId]) -> Found {
             }
         }, &mut |_| {});
     }
-    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), library: false, as_locals: HashMap::new(), apart: false, values: Some(values) };
+    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), while_running: HashMap::new(), library: false, as_locals: HashMap::new(), apart: false, values: Some(values) };
     // every function that may run, callees first
     let (mut all, mut seen, mut calls): (Vec<InstId>, HashSet<InstId>, HashMap<InstId, Vec<InstId>>) = Default::default();
     for i in known {

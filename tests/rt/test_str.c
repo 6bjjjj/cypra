@@ -18,6 +18,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -25,7 +26,6 @@
 #define pclose _pclose
 #else
 #include <sys/mman.h>
-#include <time.h>
 #endif
 
 /* ------------------------------------------------------------------ the rest of the runtime */
@@ -463,7 +463,7 @@ static void test_index_many(i64 steps) {
 static void test_search_time(void) {
   enum { N = 1 << 20, M = 1 << 14 };
   char *h = malloc(N), *n = malloc(M);
-  f64 t = now();
+  f64 t = (f64)clock() / CLOCKS_PER_SEC; /* time of the processor: other programs do not count */
   for (int kind = 0; kind < 4; kind++) {
     memset(h, 'a', N); memset(n, 'a', M);
     if (kind == 0) n[M / 2] = 'b';
@@ -476,7 +476,7 @@ static void test_search_time(void) {
     hs = cy_str_new(h, N);
     CHECK(cy_str_find(hs, ns, 0) == N - M - 5 && cy_str_rfind(hs, ns) == N - M - 5);
   }
-  t = now() - t;
+  t = (f64)clock() / CLOCKS_PER_SEC - t;
   if (t > 1) { failures++; printf("search took %.2f s on repetitive input\n", t); }
   free(h); free(n);
 }

@@ -27,6 +27,20 @@ enum Step {
     Call(String, Vec<Expr>),
 }
 
+/// Where a thing lies that a method of a struct changes
+enum Part {
+    /// In the struct itself, with its type: a struct or a tuple
+    Of(Ty),
+    /// Behind a reference (a list, an object of a class), or somewhere else altogether
+    Elsewhere,
+    /// It starts at the struct, and nobody knows where it leads: a property, a method, an index of its own
+    Unknown,
+}
+fn mk_attr(me: &str, name: &str) -> Expr {
+    let sp = Span::default();
+    Expr { kind: EK::Attr(Box::new(Expr { kind: EK::Name(me.to_string()), span: sp }), name.to_string()), span: sp }
+}
+
 /// Is this struct a copy, so that nobody sees a change of it? In doubt no.
 fn is_copy(c: &Checker, e: &TE) -> bool {
     match &e.k {
@@ -41,33 +55,71 @@ fn is_copy(c: &Checker, e: &TE) -> bool {
 
 impl Checker {
     /// Does this method change the numbers of the struct itself, not only what its fields point to (as an array of numpy does)?
-    fn changes_self(&mut self, ty: Ty, name: &str, depth: u32) -> Res<bool> {
+    fn changes_self(&mut self, ty: Ty, name: &str) -> Res<bool> {
+        self.changes_self_in(ty, name, &mut HashSet::new())
+    }
+    /// `seen`: methods that are being looked at already
+    fn changes_self_in(&mut self, ty: Ty, name: &str, seen: &mut HashSet<(Ty, String)>) -> Res<bool> {
+        let ty = self.t.sh(ty);
+        // (a tuple on the way has no methods that change it)
+        if self.kind_of(ty) != Some(ClassKind::Struct) || !seen.insert((ty, name.to_string())) {
+            return Ok(false);
+        }
         let Some(m) = self.find_method(ty, name)? else { return Ok(false) };
         let (Some(me), Some(body)) = (m.def.params.first().map(|p| p.name.clone()), m.def.body.as_ref()) else { return Ok(false) };
-        let (mut targets, mut calls) = (vec![], vec![]);
-        fn walk(b: &[Stmt], me: &str, targets: &mut Vec<Expr>, calls: &mut Vec<String>) {
+        let (mut targets, mut calls, mut inner) = (vec![], vec![], vec![]);
+        fn walk(b: &[Stmt], me: &str, targets: &mut Vec<Expr>, calls: &mut Vec<String>, inner: &mut Vec<Expr>) {
             for s in b {
                 match &s.kind {
-                    SK::Assign(t, _) => targets.extend(t.iter().cloned()),
+                    SK::Assign(t, _) | SK::Del(t) => targets.extend(t.iter().cloned()),
                     SK::AugAssign(t, ..) | SK::AnnAssign(t, ..) | SK::For { target: t, .. } => targets.push(t.clone()),
                     _ => {}
                 }
                 let (mut es, mut bs) = (vec![], vec![]);
                 syntax::each_part(s, &mut |e| es.push(e.clone()), &mut |b| bs.push(b.to_vec()));
                 while let Some(e) = es.pop() {
-                    if let EK::Call(f, _) = &e.kind {
-                        if let EK::Attr(o, n) = &f.kind {
-                            if matches!(&o.kind, EK::Name(o) if o == me) {
-                                calls.push(n.clone());
+                    // `self.move(1)`, and `f = self.move`
+                    if let EK::Attr(o, n) = &e.kind {
+                        if matches!(&o.kind, EK::Name(o) if o == me) {
+                            calls.push(n.clone());
+                        }
+                    }
+                    if let EK::Call(f, a) = &e.kind {
+                        match &f.kind {
+                            // `self.place.move(1)`
+                            EK::Attr(o, _) if !matches!(o.kind, EK::Name(_)) => inner.push((**f).clone()),
+                            // `Place.move(self, 1)`
+                            EK::Attr(_, n) if a.first().is_some_and(|x| matches!(&x.value.kind, EK::Name(o) if o == me)) => calls.push(n.clone()),
+                            // `self.place(1)`, `self(1)`: its `__call__`
+                            EK::Name(n) if n == me => calls.push("__call__".into()),
+                            EK::Name(n) if (n == "setattr" || n == "delattr") && a.first().is_some_and(|x| matches!(&x.value.kind, EK::Name(o) if o == me)) => {
+                                targets.push(a[0].value.clone());
                             }
+                            _ => {}
                         }
                     }
                     syntax::each_expr(&e, &mut |x| es.push(x.clone()));
                 }
-                bs.iter().for_each(|b| walk(b, me, targets, calls));
+                bs.iter().for_each(|b| walk(b, me, targets, calls, inner));
             }
         }
-        walk(body, &me, &mut targets, &mut calls);
+        walk(body, &me, &mut targets, &mut calls, &mut inner);
+        for f in inner {
+            let EK::Attr(o, n) = &f.kind else { continue };
+            match self.part_of_self(ty, &me, o)? {
+                Part::Of(t) if self.changes_self_in(t, n, seen)? => return Ok(true),
+                Part::Unknown if self.some_struct_changes(n, seen)? => return Ok(true),
+                _ => {}
+            }
+        }
+        for n in calls.clone() {
+            // `self.place(1)` where the field is a struct with `__call__`
+            if let Part::Of(t) = self.part_of_self(ty, &me, &mk_attr(&me, &n))? {
+                if self.changes_self_in(t, "__call__", seen)? {
+                    return Ok(true);
+                }
+            }
+        }
         while let Some(t) = targets.pop() {
             match &t.kind {
                 EK::Tuple(v) | EK::List(v) => targets.extend(v.iter().cloned()),
@@ -75,32 +127,124 @@ impl Checker {
                 EK::Name(n) if *n == me => return Ok(true),
                 EK::Attr(b, _) => match &b.kind {
                     EK::Name(n) if *n == me => return Ok(true),
-                    EK::Attr(..) => targets.push((**b).clone()),
-                    _ => {}
+                    // `self.place.x = 1`, `self.pair[0].x = 1`, `self.maybe!.x = 1`: a change of this struct when all on the way lies in it
+                    _ => if matches!(self.part_of_self(ty, &me, b)?, Part::Of(_) | Part::Unknown) {
+                        return Ok(true);
+                    },
                 },
                 // self.column[i] = v: a column that is a struct lies in this one
                 EK::Index(b, _) => match &b.kind {
                     EK::Name(n) if *n == me => calls.push("__setitem__".into()),
-                    EK::Attr(o, f) if matches!(&o.kind, EK::Name(n) if *n == me) => {
-                        let ci = self.class_inst(ty)?;
-                        let field = self.class_insts[ci].fields.iter().find(|x| x.name == *f).map(|x| x.ty);
-                        if let Some(t) = field.filter(|t| self.kind_of(*t) == Some(ClassKind::Struct)) {
-                            if depth > 0 && self.changes_self(t, "__setitem__", depth - 1)? {
-                                return Ok(true);
-                            }
-                        }
-                    }
-                    _ => {}
+                    _ => match self.part_of_self(ty, &me, b)? {
+                        Part::Of(t) if self.changes_self_in(t, "__setitem__", seen)? => return Ok(true),
+                        Part::Unknown if self.some_struct_changes("__setitem__", seen)? => return Ok(true),
+                        _ => {}
+                    },
                 },
                 _ => {}
             }
         }
         for n in calls {
-            if n != name && depth > 0 && self.changes_self(ty, &n, depth - 1)? {
+            if n != name && self.changes_self_in(ty, &n, seen)? {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// Does some struct of the program have a method of this name that changes it?
+    fn some_struct_changes(&mut self, name: &str, seen: &mut HashSet<(Ty, String)>) -> Res<bool> {
+        for t in self.class_insts.iter().map(|c| c.ty).collect::<Vec<_>>() {
+            if self.kind_of(t) == Some(ClassKind::Struct) && self.changes_self_in(t, name, seen)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Does a method give back a part of its struct? `return self.pos` does; `return Vec(self.x, 0)` and a variable of the method do not: a change of these reaches nobody, and is refused
+    /// where it is written.
+    fn hands_out(&mut self, ty: Ty, name: &str) -> Res<Part> {
+        let ty = self.t.sh(ty);
+        let Some(m) = self.find_method(ty, name)? else { return Ok(Part::Elsewhere) };
+        let (Some(me), Some(body)) = (m.def.params.first().map(|p| p.name.clone()), m.def.body.clone()) else { return Ok(Part::Elsewhere) };
+        // (methods that ask one another: in doubt a part)
+        if self.handing.contains(&(ty, name.to_string())) {
+            return Ok(Part::Unknown);
+        }
+        fn returns(b: &[Stmt], out: &mut Vec<Expr>) {
+            for s in b {
+                if let SK::Return(Some(e)) | SK::Yield(Some(e)) = &s.kind {
+                    out.push(e.clone());
+                }
+                syntax::each_part(s, &mut |_| {}, &mut |b| returns(b, out));
+            }
+        }
+        let mut all = vec![];
+        returns(&body, &mut all);
+        self.handing.push((ty, name.to_string()));
+        let mut hit = Ok(false);
+        for e in &all {
+            hit = self.part_of_self(ty, &me, e).map(|p| !matches!(p, Part::Elsewhere));
+            if !matches!(hit, Ok(false)) {
+                break;
+            }
+        }
+        self.handing.pop();
+        Ok(if hit? { Part::Unknown } else { Part::Elsewhere })
+    }
+
+    /// Where does `self.a.b[0]!` lie?
+    fn part_of_self(&mut self, ty: Ty, me: &str, e: &Expr) -> Res<Part> {
+        let (b, how) = match &e.kind {
+            EK::Name(n) => return Ok(if n == me { Part::Of(ty) } else { Part::Elsewhere }),
+            EK::Paren(x) | EK::Unwrap(x) => return self.part_of_self(ty, me, x),
+            EK::Attr(b, f) => (b, Err(f)),
+            EK::Index(b, i) => (b, Ok(i)),
+            // `(self.a if c else self.b)`
+            EK::Cond(x, y, z) => {
+                for e in [x, y, z] {
+                    if !matches!(self.part_of_self(ty, me, e)?, Part::Elsewhere) {
+                        return Ok(Part::Unknown);
+                    }
+                }
+                return Ok(Part::Elsewhere);
+            }
+            // what a method hands out may be a part of the struct
+            EK::Call(f, _) => {
+                return Ok(match &f.kind {
+                    EK::Attr(o, n) => match self.part_of_self(ty, me, o)? {
+                        Part::Of(t) => self.hands_out(t, n)?,
+                        other => other,
+                    },
+                    _ => Part::Elsewhere,
+                });
+            }
+            _ => return Ok(Part::Elsewhere),
+        };
+        let t = match self.part_of_self(ty, me, b)? {
+            Part::Of(t) => t,
+            other => return Ok(other),
+        };
+        let part = match (how, self.t.k(t).clone()) {
+            (Err(f), _) if self.kind_of(t) == Some(ClassKind::Struct) => {
+                let ci = self.class_inst(t)?;
+                match self.class_insts[ci].fields.iter().find(|x| x.name == *f).map(|x| x.ty) {
+                    Some(t) => t,
+                    None => return self.hands_out(t, f), // a property
+                }
+            }
+            (Ok(i), TyK::Tuple(v)) => match &i.kind {
+                EK::Int(k) if (*k as usize) < v.len() => v[*k as usize],
+                _ => return Ok(Part::Unknown),
+            },
+            (Ok(_), _) if self.kind_of(t) == Some(ClassKind::Struct) => return self.hands_out(t, "__getitem__"),
+            _ => return Ok(Part::Elsewhere),
+        };
+        // (an optional struct that a test has made sure of)
+        let part = self.t.resolve(part);
+        let part = if let TyK::Opt(x) = *self.t.k(part) { self.t.resolve(x) } else { part };
+        Ok(if self.kind_of(part) == Some(ClassKind::Struct) || matches!(self.t.k(part), TyK::Tuple(_)) { Part::Of(part) } else { Part::Elsewhere })
     }
 
     /// Would an assignment to `target` change a copy of a struct?
@@ -123,7 +267,7 @@ impl Checker {
         };
         // a field that is stored to directly, or a method that changes the fields
         let field = matches!(target.kind, EK::Attr(..)) && self.find_method(v.ty, &how)?.is_none();
-        Ok(field || self.changes_self(v.ty, &how, 3)?)
+        Ok(field || self.changes_self(v.ty, &how)?)
     }
     /// `target = v` and `target op= v` for such a target
     pub fn behind_method(&mut self, fx: &mut Fx, target: &Expr, deed: Deed, sp: Span) -> Res<Option<Vec<TS>>> {
@@ -161,7 +305,7 @@ impl Checker {
         // `(b := S(1)).grow(3)` changes the value of the expression, not the variable
         if let EK::Walrus(_, x) = &b.kind {
             let t = self.value(fx, x, None)?.ty;
-            if self.kind_of(t) == Some(ClassKind::Struct) && self.changes_self(t, m, 3)? {
+            if self.kind_of(t) == Some(ClassKind::Struct) && self.changes_self(t, m)? {
                 return Err(self.lost(t, sp, "it is the value of ':=', not the variable"));
             }
             return Ok(None);
@@ -170,7 +314,7 @@ impl Checker {
             return Ok(None);
         }
         let v = self.value(fx, b, None)?;
-        if self.kind_of(v.ty) != Some(ClassKind::Struct) || !is_copy(self, &v) || !self.changes_self(v.ty, m, 3)? || self.makes_new(&v) {
+        if self.kind_of(v.ty) != Some(ClassKind::Struct) || !is_copy(self, &v) || !self.changes_self(v.ty, m)? || self.makes_new(&v) {
             return Ok(None);
         }
         self.change(fx, b, Step::Attr(m.clone()), Deed::Call(args), sp).map(Some)

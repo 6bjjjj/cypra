@@ -1,0 +1,9 @@
+exit 0
+self.s.put(v) 1
+self.t[0].n = v 2
+self.t[0].put(v) 3
+self.o!.n = v 4
+self.o!.put(v) 5
+setattr(self, 'n', v) 6
+five calls deep 7
+star 9

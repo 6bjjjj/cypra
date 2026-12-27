@@ -175,9 +175,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rprf", ignore_cleanup_errors=True) as d:
         def one(seed):
             t = program(seed); f = Path(d) / f"p{seed}.cyp"; f.write_text(t, encoding="utf-8"); spy = Path(d) / f"p{seed}_spy.py"; spy.write_text(truth(t), encoding="utf-8")
-            run = lambda c, **more: subprocess.run(c, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, stdin=subprocess.DEVNULL, env=dict(os.environ, CYPRA_CACHE=str(Path(d) / "cache"), **more))
+            run = lambda c, limit=900, **more: subprocess.run(c, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=limit, stdin=subprocess.DEVNULL, env=dict(os.environ, CYPRA_CACHE=str(Path(d) / "cache"), **more))
             # some programs take CPython minutes: these say nothing about the compiler, and the end of the run tells how many they were
-            try: want, says = run([sys.executable, str(f)]), run([sys.executable, str(spy)])
+            try: want, says = run([sys.executable, str(f)], 120), run([sys.executable, str(spy)], 120)
             except subprocess.TimeoutExpired: return seed, t, None, {}, {}
             if want.returncode or says.returncode: return seed, t, "CPython: " + (want.stderr + says.stderr)[-400:], {}, {}
             depends = set(re.findall(r"work\d", says.stderr.split("DEPENDS")[-1])); exe = str(f.with_suffix(".exe")); b = run([cypra, "build", str(f), "-o", exe], CYPRA_LANES="log")

@@ -1,5 +1,25 @@
 # Changes
 
+## 0.2.2, 27 December 2026
+
+**Please update when you use `spawn`.** 0.1.x, 0.2.0 and 0.2.1 accept programs with a data race in these cases; they are compile errors now, each with a test:
+
+- A task reads the global variable `H` while the program changes the same object through another name. Only `H = G` was seen. Now the compiler follows each object through the whole program: `H = [row for row in G]`, `A, B = G`, a constructor or a method of a struct that keeps the object, functions, closures, exceptions and generators that hand it on, and `G.append(H[0])`.
+- The `__str__`, `__eq__` or `__hash__` of an object that a task shows or compares reads a global variable, or a function value that the task calls does, and the variable gets its value only when the task is running already.
+- A closure or a generator that was made before the task started changes a list of the table that the task reads.
+- Two closures share a variable (`nonlocal n; n += 1`): the task calls one of them, for example a decorated function, while the program calls the other one.
+
+Fewer correct programs are refused, too:
+
+- A change counts only while a task may be running that knows the variable. A module may set up a struct through its methods before the first task exists; 0.2.0 and 0.2.1 refused tasks that read it.
+- Tables that share their elements with other lists, such as `sorted(TABLE)`, `zip(A, B)` or `max(A)`, stay readable for tasks as long as nobody changes the elements.
+
+Some correct programs are still refused, for example when an object keeps a list of the table in one field and changes a list in another field while a task reads the table. Passing the table to the task as an argument always works.
+
+Other bug fixes
+
+- `box[0].move(1)`, where `__getitem__`, a property or a method hands out a struct and `move()` changes a part of it (`self.place.shift(1)`, `self.pair[-1].x = 1`, `if self.maybe is not None: self.maybe.x = 1`, `Place.move(self, 1)`, `setattr(self, "x", 1)`): the change went to a copy.
+
 ## 0.2.1, 27 December 2026
 
 - 0.2.0 refused correct programs that use a compiled pattern of `re`, a `Decimal` or a `BigInt` in a `parallel for`, `parallel [...]` or `spawn`: "data race: 'findall' changes an object that other threads can see". Its new list of the C functions of the library named three as changing a list that they only read.
