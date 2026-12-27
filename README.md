@@ -307,7 +307,7 @@ The following checks were completed before this release:
 
 | Check | Result |
 |---|---|
-| complete test suite of 0.1.2, Windows / Linux | 989 of 989 / 988 of 988 |
+| complete test suite, Windows (0.2.1) / Linux (0.1.2) | 1,047 of 1,047 / 988 of 988 |
 | the same programs with loops on all cores (`--cores`), Linux, 0.1.2 | 968 of 968 |
 | a garbage collection at every allocation (less often where that takes too long), 817 programs, Linux | no wrong result |
 | damaged input for every parser of the library, 24 runs, half of them under the address sanitizer | no crash |

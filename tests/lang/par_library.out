@@ -1,0 +1,12 @@
+exit 0
+patterns big decimals dates texts codes data containers numbers likeness 
+True ['key5', 'value5', 'n5'] key5=value5, n5=84 a 7 n5 [0, 5, 13, 16] True True
+True 50000000000000000000000000000000000000036 100 4 1250000000000000000000000000000000000000 109355 True
+True 0.5 5.60 0.714 5/2
+True 2024-04-25 25.04.2024 Thursday 85 (0, 30) 2024-01-01T05:05:00
+True KEY5=VALU key5=value5 2 &lt;key5&gt; 5%20%C3%BCber Key5=value5, ['key5=value5,', 'n5=84'] a-b-k3
+True b'a2V5NT12YW' True 2254614954 True b'6b6579' 050000000700 (5, 7)
+True 5 [5, 25] [['a', 'b'], ['1', 'x,y']] [3, 9]
+True [(' ', 9), ('e', 4)] {'even': [5, 11, 17, 23, 29], 'odd': [8, 14, 20, 26]} [2, 3, 5] 0 2 [0, 3, 9, 18] 35 True 50
+True 638 0.255445 14.0 148.5 1 2.2361 0.400 2.4495
+True 0.8605 ['kez']

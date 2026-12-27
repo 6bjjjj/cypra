@@ -89,8 +89,8 @@ const CHANGES_NOTHING: &[&str] = &[
 fn c_changes(name: &str, k: usize) -> bool {
     match name {
         "cyb_store16" | "cyb_store32" | "cyb_store64" | "cyb_store128" | "cyb_append" | "cyn_add" | "cyn_sub" | "cyn_mul" | "cyn_read" | "cyx_softmax" => k == 0,
-        "cyn_divmod" => k < 2,
-        "cyc_encode" | "cyx_fill" => k == 1,
+        // (the first list of cyn_divmod gets the quotient, or is an empty one that says: no quotient)
+        "cyn_divmod" | "cyn_digits" | "cyc_encode" | "cyx_fill" => k == 1,
         "cyc_decode" | "cyx_add" | "cyx_copy" | "cyx_copy8" | "cyx_exp" | "cyx_gelu" | "cyx_mul" | "cyx_tanh" => k == 2,
         "cyx_axpy" | "cyx_scale" => k == 3,
         "cyx_quantise" => k > 4,
@@ -99,7 +99,7 @@ fn c_changes(name: &str, k: usize) -> bool {
         "cyr_matches" | "cyr_pages" => k != 0,
         "cyn_line" => k > 11,
         "cyx_argmax" | "cyx_dot" | "cyx_dot64" | "cyx_dot_u8i8" | "cyx_largest" | "cyx_skip" | "cyx_sum" | "cyx_sum64" | "cym_put" | "cyo_write" | "cys_tcp_send" | "cys_tls_send" | "cys_udp_send"
-        | "cys_spawn" | "cys_spawn_talk" | "cys_utime" | "cys_fiber_poll" => false,
+        | "cys_spawn" | "cys_spawn_talk" | "cys_utime" | "cys_fiber_poll" | "cyr_define" | "cygl_link" => false,
         n => !n.starts_with("cyb_load"),
     }
 }

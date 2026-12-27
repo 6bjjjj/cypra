@@ -1,5 +1,9 @@
 # Changes
 
+## 0.2.1, 27 December 2026
+
+- 0.2.0 refused correct programs that use a compiled pattern of `re`, a `Decimal` or a `BigInt` in a `parallel for`, `parallel [...]` or `spawn`: "data race: 'findall' changes an object that other threads can see". Its new list of the C functions of the library named three as changing a list that they only read.
+
 ## 0.2.0, 27 December 2026
 
 **Please update.** 0.1.0, 0.1.1 and 0.1.2 can give wrong results without an error message in these cases, each with a test now:
