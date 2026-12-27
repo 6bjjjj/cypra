@@ -1,6 +1,6 @@
 # Changes
 
-## 0.1.2 (in the source, not released yet)
+## 0.1.2, 27 December 2026
 
 Bug fixes: code of the program that runs in the middle of a statement and changes what the statement is working on.
 
