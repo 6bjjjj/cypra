@@ -184,7 +184,7 @@ impl Gen<'_> {
             return String::new();
         }
         let n = match &s.e[0].k {
-            _ if s.kind != Src::List => self.range_rounds(s).filter(|n| *n <= if self.shifts_by(b, s.vars[0]) { MOST } else { 4 }).unwrap_or(0) as usize,
+            _ if s.kind != Src::List => self.range_rounds(s).filter(|n| *n <= if s.vars.first().is_some_and(|v| self.shifts_by(b, *v)) { MOST } else { 4 }).unwrap_or(0) as usize,
             TX::List(v) if v.iter().all(|x| self.is_constant(x)) => v.len(),
             _ => match self.constant_items(&s.e[0]) {
                 Some(v) => v.len(),
@@ -198,6 +198,8 @@ impl Gen<'_> {
     pub fn row_loops(&mut self, o: &mut String, srcs: &[LoopSrc], b: &[TS], els: &[TS]) -> bool {
         let [s] = srcs else { return false };
         let TX::Index(table, at) = &s.e[0].k else { return false };
+        // The loops stand in a `switch` of C, and the `else` behind each of them would, too: a `break` there has to leave the loop of the program around all this.
+        if !els.is_empty() { return false; }
         if self.f.gen || self.f.card || self.f.rolled > 0 || self.f.inner > 0 || self.f.loose.is_some() || self.sites.check || s.kind != Src::List || s.vars.len() != 1 || s.vars[0] == u32::MAX || !self.harmless(table)
             || self.c.inits.contains(&self.f.inst) || !matches!(self.c.t.k(s.e[0].ty), TyK::List(t) if self.c.t.sh(*t) == INT) {
             return false;

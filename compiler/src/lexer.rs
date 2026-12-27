@@ -546,7 +546,7 @@ impl<'a> Lexer<'a> {
                 if c == '}' || c == ':' {
                     break;
                 }
-                if c == '!' && self.peek(1) != '=' && matches!(self.peek(1), 'r' | 's') && matches!(self.peek(2), '}' | ':') {
+                if c == '!' && self.peek(1) != '=' && matches!(self.peek(1), 'r' | 's' | 'a') && matches!(self.peek(2), '}' | ':') {
                     break;
                 }
                 if c == '=' && self.peek(1) != '=' && !src.ends_with(['=', '!', '<', '>', ':']) {

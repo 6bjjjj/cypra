@@ -22,7 +22,7 @@ static int cpu_level(void) {
   if (!__get_cpuid(1, &a, &b, &c, &d) || (c & v2) != v2) return 1;
   const u32 avx = 1u << 27 | 1u << 28 | 1u << 29; /* XGETBV works, AVX, F16C */
   if ((c & avx) != avx) return 2;
-  __asm__(".byte 0x0f, 0x01, 0xd0" : "=a"(saved), "=d"(high) : "c"(0)); /* xgetbv: what the system saves */
+  __asm__ volatile(".byte 0x0f, 0x01, 0xd0" : "=a"(saved), "=d"(high) : "c"(0)); /* xgetbv: what the system saves */
   if ((saved & 6) != 6) return 2;
   if (!__get_cpuid(0x80000001u, &a, &b, &c, &d) || !(c >> 5 & 1)) return 2; /* LZCNT */
   const u32 v3 = 1u << 3 | 1u << 5 | 1u << 8; /* BMI, AVX2, BMI2 */

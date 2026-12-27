@@ -36,13 +36,15 @@ def heappushpop[T](heap: list[T], item: T) -> T:
 def heapify[T](xs: list[T]):
     for i in range(len(xs) // 2 - 1, -1, -1): _down(xs, i, xs[i])
 
-# Puts `item` at i or at an ancestor below `root`.
+# Puts `item` at i or at an ancestor below `root`. While a comparison may run code of the program, the item lies in the heap, too: that code may look at the
+# heap, or raise an exception, and nothing is missing then.
 def _up[T](heap: list[T], root: int, i: int, item: T):
     while i > root:
         p = (i - 1) >> 1
         x = heap[p]
         if not item < x: break
         heap[i] = x
+        if __own_order(item): heap[p] = item
         i = p
     heap[i] = item
 # Fills the hole at `root` with smaller children down to a leaf, then lets `item` rise from there: `item` usually belongs
@@ -51,9 +53,11 @@ def _down[T](heap: list[T], root: int, item: T):
     n = len(heap)
     i = root
     c = 2 * i + 1
+    if __own_order(item): heap[root] = item
     while c < n:
         if c + 1 < n and not heap[c] < heap[c + 1]: c += 1
         heap[i] = heap[c]
+        if __own_order(item): heap[c] = item
         i = c
         c = 2 * i + 1
     _up(heap, root, i, item)

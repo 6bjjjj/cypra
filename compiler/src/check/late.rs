@@ -56,6 +56,15 @@ fn stored_attrs<'a>(body: &'a [Stmt], f: &mut dyn FnMut(&'a Expr, &'a str, Optio
     }
 }
 
+/// Does a method assign the attribute `n` of its object?
+pub fn stores_on_self(m: &FuncDef, n: &str) -> bool {
+    let mut hit = false;
+    if m.params.first().is_some_and(|p| p.name == "self") {
+        stored_attrs(m.body.as_deref().unwrap_or(&[]), &mut |b, x, _, _| hit |= is_self(b) && x == n);
+    }
+    hit
+}
+
 fn is_self(e: &Expr) -> bool {
     matches!(&e.kind, EK::Name(n) if n == "self")
 }
@@ -133,11 +142,12 @@ impl Checker {
         ids[1..].iter().map(|&k| self.classes[k as usize].def.clone()).collect()
     }
 
-    /// Does class `c`, or one of the classes it derives from, use the name for a method, in its body or for a class attribute (attrs.rs)?
+    /// Does class `c`, or one of the classes it derives from, use the name for a method or for a field in its body? The name of a class attribute (attrs.rs)
+    /// is free: an object that stores one of its own hides that of the class.
     fn name_taken(&mut self, c: u32, parent: Option<Ty>, n: &str) -> Res<bool> {
         let def = self.class_def(c).clone();
         let shared = self.class_vars();
-        if def.methods.iter().any(|m| m.name == n || m.name == format!("{n}.setter")) || def.fields.iter().any(|f| f.name == n) || shared.contains(&(c, n.to_string())) {
+        if def.methods.iter().any(|m| m.name == n || m.name == format!("{n}.setter")) || def.fields.iter().any(|f| f.name == n) && !shared.contains(&(c, n.to_string())) {
             return Ok(true);
         }
         let mut at = parent;
@@ -146,7 +156,7 @@ impl Checker {
                 return Ok(true);
             }
             let Some((k, _)) = self.adt(p) else { break };
-            if self.class_def(k).fields.iter().any(|f| f.name == n) || shared.contains(&(k, n.to_string())) {
+            if self.class_def(k).fields.iter().any(|f| f.name == n) && !shared.contains(&(k, n.to_string())) {
                 return Ok(true);
             }
             let pi = self.class_inst(p)?;
@@ -172,9 +182,9 @@ impl Checker {
         }
         let special = def.fields.iter().any(|f| f.name == "__slots__") || def.methods.iter().any(|m| matches!(m.name.as_str(), "__setattr__" | "__getattr__" | "__getattribute__"));
         if !self.modules[module].is_std && !special {
-            // a field that a class below this one declares belongs to that class
-            let below = self.fields_below(c);
-            let mut more: Vec<String> = self.outside_attrs().iter().filter(|n| !below.contains(*n) && !found.iter().any(|f| &f.0 == *n)).cloned().collect();
+            // a field that a class below this one declares belongs to that class; but where both have an attribute of the class, what an object stores hides either of them
+            let (below, shared) = (self.fields_below(c), self.class_vars());
+            let mut more: Vec<String> = self.outside_attrs().iter().filter(|n| (!below.contains(*n) || shared.contains(&(c, n.to_string()))) && !found.iter().any(|f| &f.0 == *n)).cloned().collect();
             more.sort();
             found.extend(more.into_iter().map(|n| (n, None, def.span)));
             // a method of this class reads what only a subclass sets: `self.size` here, `self.size = 1` in a method of the child
@@ -258,7 +268,7 @@ impl Checker {
     }
 
     /// The field of a class object that `obj.name` reads, if there is one.
-    fn field_place(&mut self, v: &TE, n: &str) -> Res<Option<(usize, usize)>> {
+    pub fn field_place(&mut self, v: &TE, n: &str) -> Res<Option<(usize, usize)>> {
         if self.kind_of(v.ty) != Some(ClassKind::Class) {
             return Ok(None);
         }
@@ -286,6 +296,10 @@ impl Checker {
         }
         let v = self.value(fx, &args[0].value, None)?;
         let Some((ci, i)) = self.field_place(&v, name)? else { return Ok(None) };
+        let c = self.class_insts[ci].def;
+        if self.property_first(v.ty, name)?.is_some() || self.property_below(v.ty, name) || self.class_vars().iter().any(|x| x.1 == name && self.derives(c, x.0)) {
+            return Ok(None); // the class has it, too
+        }
         let mut pre = vec![];
         let v = if matches!(v.k, TX::Local(_)) { v } else {
             let l = self.temp(fx, v.ty, sp);
@@ -294,13 +308,18 @@ impl Checker {
             t
         };
         let ty = self.class_insts[ci].fields[i].ty;
+        // the default is evaluated although nobody may need it
+        let known = if n == "getattr" && super::stmts::has_call(&args[2].value) {
+            let d = self.value(fx, &args[2].value, Some(ty))?;
+            Some(self.bind(fx, d, &mut pre)?)
+        } else { None };
         let f = te(TX::Field(bx(v), i as u32, false), ty, sp);
         let has = te(TX::Op("field.has", vec![f.clone()]), BOOL, sp);
         if n == "hasattr" {
             return Ok(Some(self.wrap_pre(pre, has)));
         }
         // the value if the object has it, the default otherwise: of a type for both
-        let d = self.value(fx, &args[2].value, Some(ty))?;
+        let d = self.value(fx, known.as_ref().unwrap_or(&args[2].value), Some(ty))?;
         let Some(t) = self.join(ty, d.ty)? else {
             return Err(Error::new(args[2].value.span, format!("the default is {} but the field is {}", self.t.show(d.ty), self.t.show(ty))).hint("give a default of the field's type"));
         };

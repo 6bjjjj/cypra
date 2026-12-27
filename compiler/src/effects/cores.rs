@@ -195,6 +195,8 @@ struct Acts {
     /// ... and those that functions which it calls read
     asks: BTreeSet<u32>,
     noise: Option<No>,
+    /// It changes something that other rounds may see in a way that is not written down here: a loop with this stays on one core
+    stuck: Option<No>,
     /// It may run code that nobody knows
     wild: bool,
 }
@@ -207,7 +209,7 @@ const CHANGES: &[&str] = &[
 ];
 /// Operations that only look at their arguments and may take a long time to do so, or make something new
 const QUIET: &[&str] = &[
-    "len", "item.size", "clone", "dict.entry", "dict.value", "prefetch", "ord", "hex", "oct", "bin", "abs", "round", "round.n", "powmod", "chr", "typename", "same.type", "str", "repr", "in.str", "in.list", "in.set", "in.dict", "list.count",
+    "len", "item.size", "clone", "dict.entry", "dict.value", "prefetch", "ord", "hex", "oct", "bin", "abs", "round", "round.n", "powmod", "chr", "typename", "same.type", "type.below", "hash.id", "str", "repr", "in.str", "in.list", "in.set", "in.dict", "list.count",
     "list.index", "list.copy", "list.zeroed", "unpack.check", "nullptr", "raise", "never", "cstr", "int.parse", "float.parse", "int.bit_length", "int.bit_count", "float.is_integer",
     "bytes.decode", "bytes.decode_lossy", "dict.copy", "dict.get", "dict.get_or", "dict.keys", "dict.values", "dict.items", "dict.merge", "set.copy", "set.union", "set.intersection", "set.difference",
     "set.symmetric_difference", "set.issubset", "set.issuperset", "set.isdisjoint", "min2", "max2", "repeat", "zero", "unset", "field.has", "local.mark", "local.checked", "iter.suspended",
@@ -338,7 +340,7 @@ fn rounds_of(srcs: &[LoopSrc]) -> Option<u64> {
 /// Finds the loops of the program that can run on all cores. `known`: the functions that are written; `notes`: functions that note a failure in a variable of
 /// the program instead of raising an error.
 pub fn find(c: &mut Checker, testing: bool, known: &[InstId], notes: &HashSet<InstId>) -> Found {
-    let fx = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), as_locals: HashMap::new(), apart: false, values: None };
+    let fx = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), library: false, as_locals: HashMap::new(), apart: false, values: None };
     let mut l = Look {
         fx, closures: HashMap::new(), contexts: HashMap::new(), acts: HashMap::new(), changers: HashSet::new(), guarded: HashSet::new(), late: HashSet::new(), notes: notes.clone(), weights: HashMap::new(), found: Found::default(),
     };
@@ -551,6 +553,9 @@ impl Look<'_> {
         let noise = |out: &mut Acts, sp: Span, t: &str| {
             out.noise.get_or_insert((sp, t.to_string()));
         };
+        let stuck = |out: &mut Acts, sp: Span, t: &str| {
+            out.stuck.get_or_insert((sp, t.to_string()));
+        };
         macro_rules! act {
             ($write:expr, $base:expr, $what:expr, $index:expr, $at:expr, $sp:expr, $text:expr) => {{
                 let b: &'t TE = $base;
@@ -584,38 +589,23 @@ impl Look<'_> {
         }
         match n {
             Node::S(s) => match &s.k {
-                SX::Set(p, _) | SX::Aug(p, ..) => {
-                    let mut q: &'t TE = p;
-                    loop {
-                        match &q.k {
-                            TX::Local(l) => {
-                                if matches!(cx.stores[*l as usize], Store::EnvCell(_)) {
-                                    noise(out, s.sp, "it sets a variable of the function around it");
-                                }
-                                break;
+                SX::Set(p, _) | SX::Aug(p, ..) => match home(self.fx.c, p) {
+                    Home::Var(Var::L(l)) if matches!(cx.stores[l as usize], Store::Env(_) | Store::EnvCell(_)) => stuck(out, s.sp, "it sets a variable of the function around it"),
+                    Home::Var(Var::L(_)) | Home::Own => {}
+                    Home::Var(Var::G(g)) => drop(out.sets.insert(g)),
+                    Home::Object(q, b) => match &q.k {
+                        TX::Field(_, k, _) => act!(true, b, What::Field(*k), None, q, s.sp, "it changes an object"),
+                        TX::Index(_, i) => {
+                            let list = matches!(self.fx.c.t.k(b.ty), TyK::List(_));
+                            act!(true, b, if list { What::Elems } else { What::All }, Some(i), q, s.sp, if list { "it changes a list" } else { "it changes a dict" });
+                            if !list {
+                                deep!(i);
                             }
-                            TX::Global { id, .. } => {
-                                out.sets.insert(*id);
-                                break;
-                            }
-                            TX::Unwrap(b, _) | TX::Cast(b, _) => q = b,
-                            TX::Field(b, ..) | TX::Index(b, _) if struct_like(self.fx.c, b.ty) => q = b,
-                            TX::Field(b, k, _) => {
-                                act!(true, b, What::Field(*k), None, q, s.sp, "it changes an object");
-                                break;
-                            }
-                            TX::Index(b, i) => {
-                                let list = matches!(self.fx.c.t.k(b.ty), TyK::List(_));
-                                act!(true, b, if list { What::Elems } else { What::All }, Some(i), q, s.sp, if list { "it changes a list" } else { "it changes a dict" });
-                                if !list {
-                                    deep!(i);
-                                }
-                                break;
-                            }
-                            _ => break,
                         }
-                    }
-                }
+                        _ => stuck(out, s.sp, "it changes something that the compiler cannot follow"),
+                    },
+                    Home::Unknown => stuck(out, s.sp, "it changes something that the compiler cannot follow"),
+                },
                 SX::For(srcs, ..) => {
                     for x in srcs {
                         match x.kind {
@@ -641,7 +631,7 @@ impl Look<'_> {
                 TX::WalrusGlobal(id, _) => {
                     out.sets.insert(*id);
                 }
-                TX::Walrus(l, _) if matches!(cx.stores[*l as usize], Store::EnvCell(_)) => noise(out, e.sp, "it sets a variable of the function around it"),
+                TX::Walrus(l, _) if matches!(cx.stores[*l as usize], Store::EnvCell(_)) => stuck(out, e.sp, "it sets a variable of the function around it"),
                 TX::Field(b, k, _) if !struct_like(self.fx.c, b.ty) => act!(false, b, What::Field(*k), None, e, e.sp, ""),
                 TX::Index(b, i) => match self.fx.c.t.k(b.ty) {
                     TyK::Str => {}
@@ -761,25 +751,26 @@ impl Look<'_> {
         let eo = env.map(|e| self.fx.expr(cx, e)).unwrap_or_default();
         // a method that changes a struct writes to the place where the struct is
         if self.changers.contains(&i) {
-            let mut q: &'t TE = args[0];
-            loop {
-                match &q.k {
-                    TX::Unwrap(b, _) | TX::Cast(b, _) => q = b,
-                    TX::Field(b, ..) | TX::Index(b, _) if struct_like(self.fx.c, b.ty) => q = b,
-                    TX::Field(b, _, _) | TX::Index(b, _) => {
-                        let bits = self.fx.expr(cx, b).own;
-                        let (what, index) = match &q.k {
-                            TX::Field(_, k, _) => (What::Field(*k), None),
-                            TX::Index(_, i) if matches!(self.fx.c.t.k(b.ty), TyK::List(_)) => (What::Elems, Some(&**i)),
-                            _ => (What::All, None),
-                        };
-                        if bits != 0 {
-                            acts.push(Act { write: true, ty: self.fx.c.t.sh(b.ty), what, bits, base: Some(b), index, around: around.clone(), at: q, sp: at.sp, text: "it changes a struct" });
-                        }
-                        break;
-                    }
-                    _ => break,
+            let place = changed_by(self.fx.c, &self.changers, at);
+            match place.map_or(Home::Unknown, |p| home(self.fx.c, p)) {
+                Home::Var(Var::L(l)) if matches!(cx.stores[l as usize], Store::Env(_) | Store::EnvCell(_)) => {
+                    out.stuck.get_or_insert((at.sp, "it changes a variable of the function around it".into()));
                 }
+                // (Sets::of counts what happens to the variables of the function itself)
+                Home::Var(Var::L(_)) | Home::Own => {}
+                Home::Var(Var::G(g)) => drop(out.sets.insert(g)),
+                Home::Object(q, b) => {
+                    let bits = self.fx.expr(cx, b).own;
+                    let (what, index) = match &q.k {
+                        TX::Field(_, k, _) => (What::Field(*k), None),
+                        TX::Index(_, i) if matches!(self.fx.c.t.k(b.ty), TyK::List(_)) => (What::Elems, Some(&**i)),
+                        _ => (What::All, None),
+                    };
+                    if bits != 0 {
+                        acts.push(Act { write: true, ty: self.fx.c.t.sh(b.ty), what, bits, base: Some(b), index, around: around.clone(), at: q, sp: at.sp, text: "it changes a struct" });
+                    }
+                }
+                Home::Unknown => drop(out.stuck.get_or_insert((at.sp, "it changes a struct that the compiler cannot follow".into()))),
             }
         }
         self.pass(&a, &args, &os, eo, 0, at, around, acts, out);
@@ -792,6 +783,9 @@ impl Look<'_> {
     }
     fn hidden_acts<'t>(&mut self, cx: &mut Cx, i: InstId, x: &'t TE, around: &Around<'t>, acts: &mut Vec<Act<'t>>, out: &mut Acts) {
         let a = self.acts_of(i);
+        if self.changers.contains(&i) {
+            out.stuck.get_or_insert((x.sp, "it runs a method that changes a struct".into()));
+        }
         let o = self.fx.expr(cx, x);
         let all = Origin { own: o.all(), reach: o.all() };
         // the method gets some object that the value leads to, and maybe a second one
@@ -810,6 +804,9 @@ impl Look<'_> {
         out.gets.extend(&a.gets);
         out.asks.extend(&a.gets);
         out.wild |= a.wild;
+        if let (Some((_, t)), None) = (&a.stuck, &out.stuck) {
+            out.stuck = Some((sp, t.clone()));
+        }
         if let (Some((at, t)), true) = (&a.noise, out.noise.is_none()) {
             let name = self.fx.c.insts[i as usize].def.name.clone();
             let t = if t.contains(" in '") || name.starts_with('<') { t.clone() } else { format!("{t} in '{}' ({})", name.replace("$raw", ""), line(*at)) };
@@ -972,6 +969,9 @@ impl Look<'_> {
         let mut out = Acts::default();
         let mut acts = vec![];
         self.collect(&mut lp.cx, body, &mut acts, &mut out);
+        if let Some(why) = out.stuck {
+            return Err(why);
+        }
         for x in srcs.iter().filter(|x| x.kind == Src::List) {
             let ty = self.fx.c.t.sh(x.e[0].ty);
             for what in [What::Elems, What::Size] {

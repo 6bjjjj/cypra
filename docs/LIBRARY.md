@@ -499,7 +499,7 @@ Functions that work on functions.
 | `CacheInfo` | what `cache_info()` returns. `.currsize` |
 | `update_wrapper(wrapper, wrapped)` | accepted; a function has no attributes to copy |
 | `cached_property(func)` | above a method; it belongs to the language, like @property |
-| `total_ordering(cls)` | above a class with __lt__ and __eq__: Cypra derives the other comparisons of every class from them |
+| `total_ordering(cls)` | above a class with __eq__ and one of `<`, `<=`, `>`, `>=`: adds the other three, which call these two as in Python. Without it, `a <= b` is `not b < a` |
 | `wraps(f)` | @wraps(f) is accepted above a wrapper; a function has no attributes to copy, so it does nothing |
 
 ```python

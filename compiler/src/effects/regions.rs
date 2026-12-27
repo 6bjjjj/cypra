@@ -28,7 +28,7 @@ pub(super) fn only_reads(n: &str) -> bool {
         "abs" | "bin" | "bytes.decode" | "bytes.decode_lossy" | "chan.len" | "chr" | "cstr" | "dict.copy" | "dict.entry" | "dict.get" | "dict.get_or" | "dict.items" | "dict.keys" | "dict.merge"
             | "dict.value" | "dict.values" | "eprint" | "field.has" | "flush" | "fuse.failed" | "hash" | "hex" | "id" | "len" | "list.copy" | "list.count" | "list.index" | "list.made" | "list.ptr" | "list.zeroed" | "list.unset"
             | "local.checked" | "local.mark" | "name.del" | "max2" | "min2" | "never" | "nullptr" | "oct" | "ord" | "powmod" | "prefetch" | "print" | "raise" | "repeat" | "repr" | "round"
-            | "round.n" | "same.type" | "same.object" | "set.copy" | "set.difference" | "set.intersection" | "set.isdisjoint" | "set.issubset" | "set.issuperset"
+            | "round.n" | "same.type" | "type.below" | "hash.id" | "same.object" | "set.copy" | "set.difference" | "set.intersection" | "set.isdisjoint" | "set.issubset" | "set.issuperset"
             | "set.symmetric_difference" | "set.union" | "str" | "typename" | "unpack.check" | "unset" | "zero")
 }
 
@@ -123,7 +123,7 @@ pub fn find(c: &mut Checker, known: &[InstId]) -> Found {
             }
         }, &mut |_| {});
     }
-    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), as_locals: HashMap::new(), apart: false, values: Some(values) };
+    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), library: false, as_locals: HashMap::new(), apart: false, values: Some(values) };
     // every function that may run, callees first
     let (mut all, mut seen, mut calls): (Vec<InstId>, HashSet<InstId>, HashMap<InstId, Vec<InstId>>) = Default::default();
     for i in known {
@@ -417,11 +417,26 @@ impl Fx<'_> {
                 Some(l) => self.keep_var(cx, *l),
                 None => cx.sum.keeps |= SHARED,
             },
-            TX::Unwrap(b, _) | TX::Cast(b, _) => self.keep_at(cx, b),
+            TX::Unwrap(b, _) | TX::Cast(b, _) | TX::TupleGet(b, _) | TX::Some(b) | TX::Num(b) => self.keep_at(cx, b),
+            // the fields of a variant may lie in the value or in an object of its own: both
+            TX::VariantField(b, ..) => {
+                cx.sum.keeps |= self.expr(cx, b).own;
+                self.keep_at(cx, b);
+            }
+            TX::Walrus(l, _) => self.keep_var(cx, *l),
+            TX::Block(_, r) => self.keep_at(cx, r),
+            TX::Cond(_, a, b) | TX::Coalesce(a, b) => {
+                self.keep_at(cx, a);
+                self.keep_at(cx, b);
+            }
+            TX::EnvGet(..) | TX::SelfItem => cx.sum.keeps |= ENV,
             TX::Op("local.checked", a) => self.keep_at(cx, &a[0]),
             TX::Field(b, ..) | TX::Index(b, _) if self.is_struct(b.ty) => self.keep_at(cx, b),
             TX::Field(b, ..) | TX::Index(b, _) => cx.sum.keeps |= self.expr(cx, b).own,
-            _ => {} // a temporary value
+            // what a call, a constructor or an operation returns is a value of its own; anything else may be old
+            TX::Call(..) | TX::CallItem(..) | TX::CallVirt(..) | TX::CallExtern(..) | TX::CallFn(..) | TX::New(..) | TX::Tuple(..) | TX::List(..) | TX::Set(..) | TX::Dict(..) | TX::Variant(..)
+            | TX::MakeItem(..) | TX::Bin(..) | TX::Neg(..) | TX::Inv(..) | TX::Slice(..) | TX::Int(..) | TX::Float(..) | TX::Str(..) | TX::Bytes(..) | TX::Bool(..) | TX::None | TX::FStr(..) | TX::Op(..) => {}
+            _ => cx.sum.keeps |= SHARED,
         }
     }
     pub(super) fn keep_var(&mut self, cx: &mut Cx, l: LocalId) {

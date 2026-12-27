@@ -9,7 +9,7 @@ Every program in this document is compiled and run by `python tests/docs.py`; a 
 
 1. **Annotations are optional.** An un-annotated function is a template, specialised per call-site type.
 2. **No undefined behaviour in safe code** is the aim. Bounds, `None`, integer overflow, division, uninitialised variables and
-   data races are compile errors or catchable exceptions, not silent corruption. One gap in the check for data races is known, see section 11.
+   data races are compile errors or catchable exceptions, not silent corruption. What `extern` functions do is outside of these checks.
 3. **Pay for what you use.** `int` is a 64-bit register, `list[float]` is a flat `double*`, `struct` lives on the stack.
 4. **Python spelling whenever the meaning matches**; a compile error with a hint when it does not. Section 16 lists what differs.
 
@@ -142,7 +142,7 @@ end that is reached without a `return`. With a written result type every path mu
 Defaults of nested functions and lambdas are evaluated when the function is created (`lambda x, i=i: ...`). Keyword arguments work. Parameters after
 `*xs` can only be passed by name; a bare `*` or `/` is accepted but not enforced. `f(1, *xs)`: the elements of `xs` fill the parameters in turn, what is left goes to
 `*args`, and a list that is too short or too long raises Python's `TypeError`. `def f(*args, **kwargs)` works for functions that pass them on, look at them by a
-literal name or loop over them: a copy of `f` is made for the shape of every call. Any function or class can be a decorator: `@d` above `def f` is `f = d(f)`. `f.__name__` and `f.__doc__` exist.
+literal name or loop over them: a copy of `f` is made for the shape of every call. In `for k, v in kwargs.items()` each value has its own type, also objects beside numbers and texts. Any function or class can be a decorator: `@d` above `def f` is `f = d(f)`. `f.__name__` and `f.__doc__` exist.
 
 **Templates and values.** `True`, `False` and `None` given as literals are known while a template is checked, also when it passes them on: with
 `def total(xs, axis=None): return inner(xs, axis)`, the branch `if axis is None:` of `inner` decides which code exists, so the two branches may return different
@@ -177,7 +177,7 @@ print(c(), ops["mul"](2, 3), max(ages, key=lambda k: ages[k]), list(map(str.uppe
 
 **Generators.** A function containing `yield` returns `Iterator[T]`; `yield from xs` works; `yield` is a statement, not an expression, and there is no `send`.
 `g.close()` raises `GeneratorExit` where the generator waits, so that its `finally` and `with` blocks run, `g.throw(e)` raises `e` there. A `for` loop over a call
-(`for x in numbers():`) closes the generator when the loop is left early; one that is kept in a variable or inside of `map` and forgotten is not closed.
+(`for x in numbers():`) closes the generator when the loop is left early, and any other is closed when the last loop, call or variable that uses it is done with it, also inside of `map` and `zip`. One that an object, a list or a closure holds, or that has two names, has to be closed with `close()`. `yield from it` hands on what `throw()` and `close()` do.
 A generator expression is a lazy generator too. As in Python, it evaluates its first iterable when it is created and reads the other
 variables it uses when it runs: `g = (k * i for i in xs)` followed by `k = 10` sees 10. A `:=` inside assigns the variable of the function.
 
@@ -262,7 +262,7 @@ Expr.Add(Expr.Num(1), Expr.Zero) 2 True
 Stack[str](items=['a'])
 ```
 **Fields** are declared in the class body, or created by `self.x = ...` in any method; without annotations their types follow from all uses.
-A default value is created anew for every object. `__init__` must set every declared field without a default on each path (compile error).
+A field without a type, and in a `.py` file every field, gets a default value that could change (a call, or a variable that is assigned again) once, when the class is made; a field with a type in a `.cyp` file gets it anew for every object. `__init__` must set every declared field without a default on each path (compile error).
 Other fields may be missing, as attributes in Python: one that only another method sets, one that `__init__` sets on some paths or after it
 hands out `self`, one removed by `del obj.x`, one that the program assigns from outside of an ordinary class of its own (`p.grad = 0.0`), and
 one that a method reads (`self.size`) while only methods of subclasses set it, unless a subclass declares it without a value.
@@ -489,8 +489,12 @@ There is no `unsafe`; the only way out of the guarantees is `extern`.
   before the loop, calling a function value, `break`, `return` and `spawn` are errors; objects created inside the loop are free. The result of reductions does
   not depend on the number of cores. An exception in an iteration ends the loop and is raised after it.
 * `ys = parallel [f(x) for x in xs]` collects results of any type, in order. It has one `for` and no `if`.
-* If the written list is used in the loop under another name, the loop raises `RuntimeError` before it starts. Known limit: if it is reachable *through another
-  object* that the loop reads (`row = grid[0]`, and the loop reads `grid`), the loop may see old or new numbers; memory stays intact.
+* If the written list is used in the loop under another name, the loop raises `RuntimeError` before it starts. If it can be reached *through another object*, or through a
+  global variable that a function reads which the loop calls (`row = grid[0]`, and the loop reads `grid`), the loop runs its iterations in order on one thread, with the
+  result of the ordinary loop. This is looked at before the loop starts. The same happens when the loop writes `out[i]` and goes from a negative `i` beyond 0: `out[-1]` and
+  `out[len(out) - 1]` are one element.
+* The check covers what a program does itself and what the library does for it. It cannot see into `extern` functions of the program: a loop that hands them a shared list has to
+  know what they do. A loop on the graphics card with `@gpu(races=True)` gives up the check by its own word.
 * `t = spawn f(a, b)` runs `f` on a new thread with its own heap: arguments, captured variables and result are deep-copied. `t.join()` returns the result
   or re-raises; `t.done()` asks. Spawned code may read globals only when they are constants (assigned once, and either of an immutable type or a
   list, dict or set of plain values that the whole program only looks into; else compile error), and files
@@ -685,7 +689,7 @@ The C code of a big program is compiled in several files at the same time, and t
 are compiled again.
 
 Options of `run`, `build` and `test`: `--debug` (no optimisation, call stacks), `--native` (every instruction of this CPU), `--fast` (optimise less, compile sooner),
-`--cores` (ordinary loops use all cores where the result stays the same, see section 11), `--explain` (the same, and says why a loop does not), `--emit-c`, `-v`. Environment: `CYPRA_CC` (the C compiler, which has to be GCC; default: `gcc`, then `cc`), `CYPRA_CACHE` (default `~/.cypra/cache`), `CYPRA_STD` (folder with
+`--cores` (ordinary loops use all cores where the result stays the same, see section 11), `--explain` (the same, and says why a loop does not), `--emit-c`, `-v`. Environment: `CYPRA_CC` (the C compiler: GCC or Clang from version 16 on, for example `CYPRA_CC=clang`; default: `gcc`, then `cc`, then `clang`), `CYPRA_CACHE` (default `~/.cypra/cache`), `CYPRA_STD` (folder with
 another copy of the standard library), `CYPRA_AHEAD=off` (loops do not ask the memory early for what their next rounds need), `NO_COLOR`; for programs `CYPRA_THREADS` (most threads of a parallel loop, a loop shared by `--cores` or a big matrix product; default: one for each logical
 processor) and `CYPRA_CPU` (`basic`, `v2` or `v3`: do without the instructions of newer processors, for tests; `v2+clmul`, `v3+sha+clmul`: but with the named special ones).
 
@@ -697,6 +701,7 @@ compiles these functions for the processor of this machine only. With `--native`
 
 * `int` has 64 bits and overflow raises `OverflowError`; `bigint.BigInt` has no limit.
 * One type per variable, list, dict and function result: a variable that gets both 3 and 0.5 is a `float`, so it prints `3.0`. No `eval`, monkey-patching, metaclasses or multiple inheritance.
+* This holds for `**kw` as well: `f(size=15, line=1.6)` puts `15.0` into it.
 * A value whose type the program wrote as `T?` has to be checked for `None` before use. Where the type was only found out, it is as in Python (section 8).
 * `map`, `zip`, `keys`... are lists when stored; `{}` prints the elements in insertion order for sets as well; `[1, 2.5]` is `[1.0, 2.5]`.
 * `type(x)` is a text (not in a `.py` file, see section 12); `repr(ValueError(""))` is `ValueError()`; `hash` gives other numbers.
@@ -707,6 +712,15 @@ compiles these functions for the processor of this machine only. With `--native`
 * When functions of the program run inside of one operation and look at what it is working on, they may see something else than in Python: `xs.extend(...)` and `xs += ...` with a generator take all of
   its values first, `min`, `max` and `sum` of a list comprehension do without the list, `xs.sort()` leaves the list as it is until the new order is known, and a set that a `__repr__` makes larger is
   shown with the new elements.
+* A generator that is thrown away half way runs its `finally` at the place where Python does it, but see section 5 for one that an object, a list or a closure holds. When an exception leaves a function,
+  the generators in its variables are closed before the handler runs, in Python after it; when a program ends with an exception or `sys.exit()`, those in variables of the module are not closed.
+* Where only the running program knows which subclass an object has, a special method or attribute whose types do not fit those of the other classes raises `TypeError` when it is reached; Python would go on.
+* A mutable value with a type in a class body (`items: list[int] = []`) is made anew for every object in a `.cyp` file; in a `.py` file the class has it and all objects share it, as in Python.
+* `b += b` for a `bytearray` appends its bytes once more; CPython raises `BufferError` there.
+* A list or dict display with values of different types is a `json.Value`: it holds copies of the lists and dicts that are put into it, a tuple in it becomes a list, and keys that are numbers become texts. `zip(*rows)` of tuples with values of different types gives such copies, too.
+* `a and b` and `a or b` of a `bool` and a value of another type give a `bool` when the result is stored; `print()`, `str()` and f-strings show the side that decides, as in Python.
+* `f(**kwargs)` passes on what the function has changed in `kwargs`; a name that only the running program knows raises `TypeError`.
+* `deepcopy()` gives every `__deepcopy__` an empty `memo` and may call these methods in another order than Python.
 * How often `sorted`, `sort`, `min` and `max` ask an `__lt__` of the program, and in which order, is not fixed; it differs between versions of Python, too.
 * `is` between two texts says whether they lie in the same place. The language may copy a text, so use `==`.
 * The standard library has the same names but its own rules: see [LIBRARY.md](LIBRARY.md) or the comment at the top of each file in `std/`.

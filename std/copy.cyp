@@ -19,6 +19,7 @@ def deepcopy(x, memo=None):
     if hasattr(x, "__deepcopy__"): return x.__deepcopy__({"": ""})
     elif isinstance(x, (int, float, f32, bool, str, i8, i16, i32, u8, u16, u32, u64)): return x
     elif isinstance(x, (list[int], list[float], list[str], list[bool], list[u8], list[f32], set[int], set[str], dict[str, str], dict[str, int], dict[int, int], dict[int, str], dict[str, float])): return x.copy()
+    elif __own_copies(): return __deep_copy(x)
     else: return _through(x)
 # What is sent through a channel arrives as a copy with everything that it leads to.
 def _through[T](x: T) -> T:

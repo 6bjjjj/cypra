@@ -1,0 +1,16 @@
+exit 0
+399980000 399980000
+4246600778332 4246600778332
+2736000.0
+4537500 4537500
+9006000 9006000
+27780 27780
+0 True
+RuntimeError: this parallel loop writes a list that it also uses under another name
+20000
+True
+125250 124750
+True
+[36, 25, 16, 9, 4, 1] [0, 0, 2, 3, 4, 5] [0, 1, 2, 3]
+36176 36176
+1305

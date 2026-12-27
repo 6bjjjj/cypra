@@ -12,6 +12,8 @@ struct Scan {
     assigned: Vec<(u32, String)>,
     read: Vec<(u32, String)>,
     on_objects: HashSet<String>,
+    /// Assigned to `self` in a method of this class
+    on_self: Vec<(u32, String)>,
 }
 
 /// The name that a class method uses for its class.
@@ -19,7 +21,7 @@ pub fn cls_name(f: &FuncDef) -> Option<&str> {
     f.decorators.iter().find_map(|d| d.0.strip_prefix("cls:"))
 }
 
-fn constant(e: &Expr) -> bool {
+pub fn constant(e: &Expr) -> bool {
     match &e.kind {
         EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bool(_) | EK::None | EK::Bytes(_) | EK::Name(_) => true,
         EK::Attr(b, _) => constant(b),
@@ -61,7 +63,7 @@ impl Checker {
         if let Some(v) = &self.class_var_set {
             return v.clone();
         }
-        let mut s = Scan { module: 0, class: None, cls: None, assigned: vec![], read: vec![], on_objects: HashSet::new() };
+        let mut s = Scan { module: 0, class: None, cls: None, assigned: vec![], read: vec![], on_objects: HashSet::new(), on_self: vec![] };
         for m in 0..self.modules.len() {
             if self.modules[m].is_std {
                 continue;
@@ -71,6 +73,8 @@ impl Checker {
             self.scan_block(&stmts, &mut s);
         }
         let usable = |c: &Checker, k: u32| c.class_def(k).kind == ClassKind::Class && c.class_def(k).tparams.is_empty() && !c.modules[c.classes[k as usize].module].is_std;
+        // some object of class `c`, of a class above or below it gets an attribute `n` of its own
+        let on_objects = |k: &Checker, c: u32, n: &String| s.on_objects.contains(n) || s.on_self.iter().any(|(o, m)| m == n && (k.derives(*o, c) || k.derives(c, *o)));
         let mut set: HashSet<(u32, String)> = HashSet::new();
         for (c, n) in &s.assigned {
             if !usable(self, *c) || self.class_def(*c).methods.iter().any(|m| m.name == *n) {
@@ -84,7 +88,7 @@ impl Checker {
         for (c, n) in &s.read {
             if let Some(o) = self.declares(*c, n).filter(|o| usable(self, *o)) {
                 let f = self.class_def(o).fields.iter().find(|f| f.name == *n).unwrap();
-                if f.default.as_ref().is_some_and(|d| !constant(d)) && !s.on_objects.contains(n) {
+                if f.default.as_ref().is_some_and(|d| !constant(d)) && !on_objects(self, o, n) {
                     set.insert((o, n.clone()));
                 }
             }
@@ -93,8 +97,11 @@ impl Checker {
             if !usable(self, c) {
                 continue;
             }
-            for f in &self.class_def(c).fields {
-                let own = !f.typed && f.default.as_ref().is_some_and(|d| !constant(d)) && !s.on_objects.contains(&f.name);
+            // `cache: dict[int, int] = {}` makes one for every object, but in a .py file the class has it, as in Python
+            let (d, python) = (self.class_def(c), self.from_python(self.classes[c as usize].module));
+            let typed = python && d.data.is_none() && !d.named;
+            for f in &d.fields {
+                let own = (typed || !f.typed) && f.default.as_ref().is_some_and(|d| !constant(d)) && !on_objects(self, c, &f.name);
                 if f.shared || own {
                     set.insert((c, f.name.clone()));
                 }
@@ -181,9 +188,10 @@ impl Checker {
             EK::Star(x) => self.scan_target(x, s),
             EK::Attr(b, n) => match self.class_ref(b, s) {
                 Some(c) => s.assigned.push((c, n.clone())),
-                None => {
-                    s.on_objects.insert(n.clone());
-                }
+                None => match s.class {
+                    Some(c) if matches!(&b.kind, EK::Name(x) if x == "self") => s.on_self.push((c, n.clone())),
+                    _ => _ = s.on_objects.insert(n.clone()),
+                },
             },
             _ => {}
         }

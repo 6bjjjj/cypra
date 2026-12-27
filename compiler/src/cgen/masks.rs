@@ -618,7 +618,7 @@ impl Gen<'_> {
         // `for i in range(lo, hi)`: a number for all lanes, if they agree on lo and hi
         let mut head = "for (;;) {\n".to_string();
         let (mut first, mut tail, mut few) = (String::new(), String::new(), false);
-        let var = src.map(|s| s.vars[0]).filter(|v| *v != u32::MAX);
+        let var = src.and_then(|s| s.vars.first().copied()).filter(|v| *v != u32::MAX);
         let mut fresh_same = None;
         if let Some(s) = src {
             let alone = var.is_none_or(|v| !sets.contains(&v) && m.reads.get(&v).unwrap_or(&0) == reads.get(&v).unwrap_or(&0));

@@ -13,7 +13,11 @@
 #if defined(__x86_64__) && defined(__GNUC__) && !defined(CY_NO_WIDE)
 #include <immintrin.h>
 #define DISPATCH 1
+#ifdef __clang__ /* leaves out the whole attribute when it does not know a word in it; the vectors in here have their size anyway */
+#define T512 __attribute__((target("avx512f,avx512vl,avx512dq,avx512bw")))
+#else
 #define T512 __attribute__((target("avx512f,avx512vl,avx512dq,avx512bw,prefer-vector-width=512")))
+#endif
 #define T256 __attribute__((target("avx2")))
 #else
 #define DISPATCH 0
@@ -26,6 +30,11 @@ enum {
 };
 typedef struct __attribute__((may_alias)) AnyList { CY_LIST_FIELDS(void) } AnyList;
 
+#ifdef __clang__ /* elements of two vectors, counted through both, in a new order */
+#define MIX(a, b, ...) __builtin_shufflevector(a, b, __VA_ARGS__)
+#else
+#define MIX(a, b, ...) __builtin_shuffle(a, b, (M_){ __VA_ARGS__ })
+#endif
 /* to[k * step + i] = from[i][k] for i < 4, k < n */
 typedef f64 D4 __attribute__((vector_size(32), aligned(8), may_alias));
 typedef i64 I4 __attribute__((vector_size(32)));
@@ -41,12 +50,12 @@ typedef int J4 __attribute__((vector_size(16)));
   i64 k_ = 0; \
   for (; k_ + 4 <= (n); k_ += 4) { \
     const V_ a_ = *(const V_*)(f0_ + k_), b_ = *(const V_*)(f1_ + k_), c_ = *(const V_*)(f2_ + k_), d_ = *(const V_*)(f3_ + k_); \
-    const V_ ab_ = __builtin_shuffle(a_, b_, (M_){ 0, 4, 2, 6 }), AB_ = __builtin_shuffle(a_, b_, (M_){ 1, 5, 3, 7 }); \
-    const V_ cd_ = __builtin_shuffle(c_, d_, (M_){ 0, 4, 2, 6 }), CD_ = __builtin_shuffle(c_, d_, (M_){ 1, 5, 3, 7 }); \
-    *(V_*)(to_ + k_ * step_) = __builtin_shuffle(ab_, cd_, (M_){ 0, 1, 4, 5 }); \
-    *(V_*)(to_ + (k_ + 1) * step_) = __builtin_shuffle(AB_, CD_, (M_){ 0, 1, 4, 5 }); \
-    *(V_*)(to_ + (k_ + 2) * step_) = __builtin_shuffle(ab_, cd_, (M_){ 2, 3, 6, 7 }); \
-    *(V_*)(to_ + (k_ + 3) * step_) = __builtin_shuffle(AB_, CD_, (M_){ 2, 3, 6, 7 }); \
+    const V_ ab_ = MIX(a_, b_, 0, 4, 2, 6), AB_ = MIX(a_, b_, 1, 5, 3, 7); \
+    const V_ cd_ = MIX(c_, d_, 0, 4, 2, 6), CD_ = MIX(c_, d_, 1, 5, 3, 7); \
+    *(V_*)(to_ + k_ * step_) = MIX(ab_, cd_, 0, 1, 4, 5); \
+    *(V_*)(to_ + (k_ + 1) * step_) = MIX(AB_, CD_, 0, 1, 4, 5); \
+    *(V_*)(to_ + (k_ + 2) * step_) = MIX(ab_, cd_, 2, 3, 6, 7); \
+    *(V_*)(to_ + (k_ + 3) * step_) = MIX(AB_, CD_, 2, 3, 6, 7); \
   } \
   for (; k_ < (n); k_++) { to_[k_ * step_] = f0_[k_]; to_[k_ * step_ + 1] = f1_[k_]; to_[k_ * step_ + 2] = f2_[k_]; to_[k_ * step_ + 3] = f3_[k_]; } \
 } while (0)

@@ -1370,7 +1370,12 @@ static void F(algebra)(TABLE* a, const MODEL* ma, i64 ids) {
   i64 common = 0;
   const MODEL *p = mb.n < ma->n ? &mb : ma, *q = p == ma ? &mb : ma;
   r.n = 0;
-  for (i64 i = 0; i < p->n; i++) if (F(model_find)(q, p->at[i].id) >= 0) { F(model_add)(&r, p->at[i].id, p->at[i].key); common++; }
+  for (i64 i = 0; i < p->n; i++) {
+    i64 at = F(model_find)(q, p->at[i].id);
+    if (at < 0) continue;
+    F(model_add)(&r, p->at[i].id, mb.n == ma->n ? mb.at[at].key : p->at[i].key); /* of two sets of one size the second one gives the elements */
+    common++;
+  }
   F(same)(F(inter)(a, b), &r);
   r.n = 0;
   for (i64 i = 0; i < ma->n; i++) if (F(model_find)(&mb, ma->at[i].id) < 0) F(model_add)(&r, ma->at[i].id, ma->at[i].key);

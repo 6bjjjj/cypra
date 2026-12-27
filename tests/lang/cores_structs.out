@@ -1,0 +1,14 @@
+exit 0
+nested           one result 20249975
+nested struct    one result 20249975
+in tuple         one result 13510468
+in tuple, call   one result 13510468
+list of tuples   one result 27011966
+object           one result 13510468
+maybe            one result 13510468
+global           one result 13501474
+closure          one result 4504493
+global list      one result 4504493
+unset            one result 4504493
+own              one result 9005993
+deleted          one result 3000

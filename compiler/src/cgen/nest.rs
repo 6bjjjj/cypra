@@ -54,6 +54,10 @@ pub(super) enum Place {
     Row(String, *const TE, String),
     /// `pointer[index]` after a comparison with this length
     Tested(String, String),
+    /// A variable of each element while elements run side by side (apart.rs): the array of these variables
+    Lane(String),
+    /// The whole C text of the element
+    Far(String),
 }
 
 /// A bound of a number: the value of a C variable, whose magnitude has so many bits, plus a constant. Without a name it is the constant.
@@ -162,8 +166,11 @@ impl Gen<'_> {
             return Some(f.name.clone());
         }
         let p = self.f.nests.iter().rev().find_map(|n| n.places.get(&(i as *const TE)).cloned())?;
+        if let Place::Lane(z) = p { return Some(format!("{z}[l_]")); }
+        if let Place::Far(x) = p { return Some(x); }
         let ix = self.ex(i);
         Some(match p {
+            Place::Lane(_) | Place::Far(_) => unreachable!("written above"),
             Place::Inside(d) | Place::Known(d) => format!("{d}[{ix}]"),
             // SAFETY: the address of a node of the function body, which is alive while its code is written
             Place::Row(d, row, _) => format!("{d}[{}]->data[{ix}]", self.ex(unsafe { &*row })),
@@ -426,7 +433,7 @@ impl Gen<'_> {
         let line = format!("for (; {}; {})", if conds.is_empty() { "1".to_string() } else { conds.join(" && ") }, steps.join(", "));
         let kernel = match srcs {
             // it does all rounds of the loop
-            [s] if sc.kernel && fill.is_none() && !self.some_rounds(s) => self.product(s, b, &sc).or_else(|| self.turn(s, b, &sc)).or_else(|| self.sums(s, b, &sc)),
+            [s] if sc.kernel && els.is_empty() && fill.is_none() && !self.some_rounds(s) => self.product(s, b, &sc).or_else(|| self.turn(s, b, &sc)).or_else(|| self.sums(s, b, &sc)),
             _ => None,
         };
         if self.f.asks {
@@ -461,7 +468,7 @@ impl Gen<'_> {
             g.unchecked_sums(&sums, |g| {
                 g.blocks(o, srcs, &conds, &pre, &steps, b);
                 let copies = g.unrolled(srcs, b);
-                g.lanes_before(o, srcs, &conds, b, els);
+                g.lanes_before(o, srcs, &conds, &pre, b, els);
                 let pre = pre.clone() + &ahead;
                 let many = g.remainder_sum(o, srcs, &conds, &steps, &pre, b, els);
                 if !g.wrapped_loop(o, srcs, &conds, &steps, &pre, b, els) { g.loop_with(o, &(copies + &line), &pre, b, els); }
@@ -737,14 +744,16 @@ impl Gen<'_> {
     fn product(&mut self, s: &LoopSrc, b: &[TS], sc: &Scan) -> Option<String> {
         let mut loops = vec![s];
         let mut body = b;
-        while let [TS { k: SX::For(srcs, inner, _), .. }] = body {
+        while let [TS { k: SX::For(srcs, inner, after), .. }] = body {
+            if !after.is_empty() { return None; }
             let [one] = &srcs[..] else { return None };
             loops.push(one);
             body = inner;
         }
         // x = a[...] before the innermost loop
         let mut scalar = None;
-        if let [TS { k: SX::Set(p, v), .. }, TS { k: SX::For(srcs, inner, _), .. }] = body {
+        if let [TS { k: SX::Set(p, v), .. }, TS { k: SX::For(srcs, inner, after), .. }] = body {
+            if !after.is_empty() { return None; }
             let (TX::Local(l), [one]) = (&p.k, &srcs[..]) else { return None };
             scalar = Some((*l, v));
             loops.push(one);
@@ -830,7 +839,8 @@ impl Gen<'_> {
         let rows = row.map(|r| counts[&r].clone()).unwrap_or("1".into());
         let (nk, nc) = (&counts[&k], &counts[&c]);
         let wide = if row.is_some() { format!(" && {xr} >= {nc}") } else { String::new() };
-        writeln!(o, "if ({rows} > 0 && {nk} > 1 && {nc} > 3 && (f64){rows} * (f64){nk} * (f64){nc} >= 256{wide} && bg_apart({xh}, {ah}) && bg_apart({xh}, {yh})) {{").unwrap();
+        let free = self.ranges_apart((&x.0, &xh), &[(&a.0, &ah), (&y.0, &yh)]);
+        writeln!(o, "if ({rows} > 0 && {nk} > 1 && {nc} > 3 && (f64){rows} * (f64){nk} * (f64){nc} >= 256{wide} && {free}) {{").unwrap();
         for v in &vars {
             writeln!(o, "v{v} = {}l;", counts[v]).unwrap();
         }
@@ -876,7 +886,8 @@ impl Gen<'_> {
 
     /// `for i: for j: x[i + j * a] = y[i * b + j]`: a transposed copy
     fn turn(&mut self, s: &LoopSrc, b: &[TS], sc: &Scan) -> Option<String> {
-        let [TS { k: SX::For(srcs, inner, _), .. }] = b else { return None };
+        let [TS { k: SX::For(srcs, inner, after), .. }] = b else { return None };
+        if !after.is_empty() { return None; }
         let ([one], [TS { k: SX::Set(x, y), .. }]) = (&srcs[..], &inner[..]) else { return None };
         let (TX::Index(xb, xi), TX::Index(yb, yi)) = (&x.k, &y.k) else { return None };
         let float = self.float_list(xb.ty).filter(|f| self.float_list(yb.ty) == Some(f))?;
@@ -893,7 +904,8 @@ impl Gen<'_> {
         let counts = self.rounds(&mut o, &[s, one], &vars, sc)?;
         let ((xt, xh), (yt, yh)) = (self.hull(&((**xb).clone(), (**xi).clone()), sc)?, self.hull(&((**yb).clone(), (**yi).clone()), sc)?);
         let (ni, nj) = (&counts[&i], &counts[&j]);
-        writeln!(o, "if ({ni} > 7 && {nj} > 7 && {xs} >= {ni} && bg_apart({xh}, {yh})) {{").unwrap();
+        let free = self.ranges_apart((xb, &xh), &[(yb, &yh)]);
+        writeln!(o, "if ({ni} > 7 && {nj} > 7 && {xs} >= {ni} && {free}) {{").unwrap();
         vars.iter().for_each(|v| writeln!(o, "v{v} = {}l;", counts[v]).unwrap());
         writeln!(o, "cy_turn_{float}(&{xt}, {xs}, &{yt}, {ys}, {ni}, {nj});").unwrap();
         vars.iter().for_each(|v| writeln!(o, "v{v} = {n}l + {n} - 1;", n = counts[v]).unwrap());
@@ -903,8 +915,10 @@ impl Gen<'_> {
 
     /// The product as it is taught: `for r: for c: s = 0.0; for k: s += a[r, k] * y[k, c]; x[r, c] = s`
     fn sums(&mut self, s: &LoopSrc, b: &[TS], sc: &Scan) -> Option<String> {
-        let [TS { k: SX::For(srcs, body, _), .. }] = b else { return None };
-        let ([second], [TS { k: SX::Set(t0, first), .. }, TS { k: SX::For(ks, inner, _), .. }, TS { k: SX::Set(x, t2), .. }]) = (&srcs[..], &body[..]) else { return None };
+        let [TS { k: SX::For(srcs, body, after), .. }] = b else { return None };
+        if !after.is_empty() { return None; }
+        let ([second], [TS { k: SX::Set(t0, first), .. }, TS { k: SX::For(ks, inner, after), .. }, TS { k: SX::Set(x, t2), .. }]) = (&srcs[..], &body[..]) else { return None };
+        if !after.is_empty() { return None; }
         let [third] = &ks[..] else { return None };
         let (t1, p) = match &inner[..] {
             [TS { k: SX::Aug(t, BinOp::Add, p), .. }] => (t, p),
@@ -937,7 +951,8 @@ impl Gen<'_> {
                 let pair = |b: &TE, i: &TE| (b.clone(), i.clone());
                 let ((xt, xh), (at, ah), (yt, yh)) = (self.hull(&pair(xb, xi), sc)?, self.hull(&pair(ab, ai), sc)?, self.hull(&pair(yb, yi), sc)?);
                 let (rows, nk, nc) = (&n[&r], &n[&k], &n[&c]);
-                writeln!(o, "if ({rows} > 0 && {nk} > 0 && {nc} > 1 && (f64){rows} * (f64){nk} * (f64){nc} >= 256 && {xr} >= {nc} && bg_apart({xh}, {ah}) && bg_apart({xh}, {yh})) {{").unwrap();
+                let free = self.ranges_apart((xb, &xh), &[(ab, &ah), (yb, &yh)]);
+                writeln!(o, "if ({rows} > 0 && {nk} > 0 && {nc} > 1 && (f64){rows} * (f64){nk} * (f64){nc} >= 256 && {xr} >= {nc} && {free}) {{").unwrap();
                 vars.iter().for_each(|v| writeln!(o, "v{v} = {}l;", n[v]).unwrap());
                 writeln!(o, "cy_sums_{float}(&{xt}, {xr}, &{at}, {ar}, {ak}, &{yt}, {yk}, {rows}, {nk}, {nc}, {});", self.ex(&TE { k: TX::Float(*first), ty: t0.ty, sp: t0.sp })).unwrap();
                 vars.iter().for_each(|v| writeln!(o, "v{v} = {n}l + {n} - 1;", n = n[v]).unwrap());
@@ -1296,6 +1311,8 @@ impl Gen<'_> {
         let (Some(Place::Row(d, row, n)), Some(key), Some(et)) = (place, self.nest_key(b), self.elem_type(b)) else { return };
         // SAFETY: a node of the function body
         let Some((l, k)) = offset(unsafe { &*row }) else { return };
+        // a list that the loop appends to may move its elements, and the row may be this list under another name
+        if sc.body.grown.iter().any(|g| self.may_be_same(b, &te(TX::Local(*g), self.f.locals[*g as usize].ty, b.sp))) { return; }
         let key = format!("data {key}");
         let x = match sc.names.get(&key) {
             Some(x) => x.clone(),
@@ -1767,13 +1784,6 @@ impl Gen<'_> {
             }
         }
         Some(n)
-    }
-    /// Can these two expressions stand for the same list?
-    pub fn may_be_same(&self, a: &TE, b: &TE) -> bool {
-        self.c.t.sh(a.ty) == self.c.t.sh(b.ty) && match (self.sites_of(a), self.sites_of(b)) {
-            (Some(a), Some(b)) => a.iter().any(|s| b.contains(s)),
-            _ => true,
-        }
     }
     fn nest_probe_(&mut self, o: &mut String, e: &TE, sc: &mut Scan) -> Option<String> {
         if let TX::Local(l) = &e.k {

@@ -5,7 +5,7 @@
 //!
 //! both loops set k and d, but nobody reads the values that the first one leaves: the second one sets them before it reads them. Then all rounds of
 //! the first loop may run side by side (apart.rs), and none of them has to stay behind to set the variables.
-use super::apart::open_reads;
+use super::depend::open_reads;
 use super::stmts::{deep, each_expr, walk};
 use super::*;
 

@@ -203,10 +203,12 @@ pub struct FieldOpts {
     pub repr: bool,
     pub compare: bool,
     pub by_name: bool,
+    /// The default value is made for each object: field(default_factory=...).
+    pub each: bool,
 }
 impl Default for FieldOpts {
     fn default() -> FieldOpts {
-        FieldOpts { init: true, repr: true, compare: true, by_name: false }
+        FieldOpts { init: true, repr: true, compare: true, by_name: false, each: false }
     }
 }
 /// The arguments of @dataclass.

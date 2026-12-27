@@ -263,6 +263,9 @@ pub fn find(c: &mut Checker) {
             _ => {}
         }
     }
+    for (t, _) in f.c.dunders.keys().filter(|k| k.1 == "__deepcopy__").copied().collect::<Vec<_>>() {
+        f.stays(t, "deepcopy() asks its __deepcopy__");
+    }
     let changing = changing(f.c);
     for i in 0..f.c.insts.len() {
         let x = &f.c.insts[i];

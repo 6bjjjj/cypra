@@ -1,17 +1,20 @@
 //! Whole-program type inference and checking. Every function is checked once per combination of argument types.
-mod attrs;
+pub mod attrs;
 mod builtins;
 mod calls;
 mod classes;
+mod closing;
 mod exprs;
 mod fuse_card;
 mod finish;
 mod format;
-pub mod late;
+pub mod keywords;
+mod late;
 mod literal;
 mod maybe;
 mod products;
 mod python;
+pub mod special;
 mod spread;
 pub mod constants;
 mod copies;
@@ -53,6 +56,8 @@ pub struct Module {
     pub py_names: HashSet<String>,
     /// Names assigned at the top level.
     pub bound: HashSet<String>,
+    /// Variables of the module that one of its functions deletes: whoever reads them asks whether they are there
+    pub gone: HashSet<String>,
 }
 
 pub struct Global {
@@ -280,6 +285,10 @@ pub struct Fx {
     /// Un-annotated parameters that received their default None in this instance.
     pub none_params: HashSet<LocalId>,
     pub deleted: HashMap<Var, Span>,
+    /// Variables whose name an `except E as e` has taken, or that a `del` in a `try` may have deleted: whether they have a value is checked at run time
+    pub ended: HashSet<Var>,
+    /// Names that some `:=` of this function sets
+    pub walrus: HashSet<String>,
     /// Variables that a loop assigns: when they are read where they may be missing (after a loop that did not run), that is checked at run time.
     pub in_loops: HashSet<Var>,
     /// Type to use for the n-th declaration of a name, learnt from an earlier failed attempt.
@@ -367,6 +376,8 @@ pub struct Checker {
     pub uses_threads: bool,
     /// The program uses Python objects.
     pub uses_python: bool,
+    /// The last `and` or `or` gives a bool, or None, where Python gives the left side itself (see logic_text).
+    pub lossy: bool,
     /// Versions of functions with *args and **kwargs; the original definition is kept so that its address stays unique.
     pub spreads: HashMap<spread::SpreadKey, (Rc<FuncDef>, Rc<FuncDef>)>,
     /// Versions of functions with `Literal` parameters, by definition and values.
@@ -384,6 +395,8 @@ pub struct Checker {
     pub stops: HashSet<InstId>,
     /// Names of properties that have a setter.
     pub setters: HashSet<String>,
+    /// Names of all properties
+    pub properties: Option<Rc<HashSet<String>>>,
     pub testing: bool,
     /// Inside the index of a Python object.
     pub py_slices: bool,
@@ -422,12 +435,20 @@ pub struct Checker {
     /// Attributes stored with their class, and the global variables that hold them: see attrs.rs.
     pub class_var_set: Option<Rc<HashSet<(u32, String)>>>,
     pub class_globals: HashMap<(u32, String), u32>,
-    /// Some generator may be resumed with an exception.
+    /// Some generator may be resumed with an exception, and this may be another one than the GeneratorExit that ends it.
     pub throws_into: bool,
+    pub throws_any: bool,
+    /// The next generator expression stands for map(), zip() or the like.
+    pub iterator: bool,
     /// Names that functions assign in their body.
     pub rebound: HashMap<usize, (Rc<FuncDef>, HashSet<String>)>,
     /// For the next call of `instantiate`: see `Inst::known`.
     pub literal_args: Vec<Option<TX>>,
+    /// The classes that name a class as a base, by class, and the hidden methods written so far: see special.rs
+    pub kids_of: std::cell::RefCell<Option<Rc<Vec<Vec<u32>>>>>,
+    pub lines: HashMap<String, Rc<FuncDef>>,
+    /// Objects that were known to be of a class when the program looked, but may be of another one now: the attribute that is asked for at this place
+    pub casts: HashMap<Span, String>,
     /// The functions that typed.rs has written, by name
     pub json_defs: HashMap<String, Rc<FuncDef>>,
     /// The functions that fuse.rs has written, by the form of the expression, and the module that they belong to (None: no numpy, or turned off)
@@ -461,6 +482,8 @@ pub enum Need {
     /// Conversion to and from Python objects.
     ToPy,
     FromPy,
+    /// The methods __deepcopy__ of all classes of the program
+    Copy,
 }
 
 pub fn te(k: TX, ty: Ty, sp: Span) -> TE {
@@ -469,6 +492,8 @@ pub fn te(k: TX, ty: Ty, sp: Span) -> TE {
 pub fn bx(e: TE) -> Box<TE> {
     Box::new(e)
 }
+/// Name of the generator that stands for a map(), zip() ... that is a value
+pub const ITERATOR: &str = "<iterator>";
 /// See `Checker::vain`
 const MOST_IN_VAIN: u32 = 16;
 pub fn def_key(d: &Rc<FuncDef>) -> usize {
@@ -565,9 +590,13 @@ impl Checker {
             t: Types::new(), modules: vec![], order: vec![], prelude: 0, aliases: vec![], globals: vec![], classes: vec![],
             class_insts: vec![], class_map: HashMap::new(), items: vec![], item_map: HashMap::new(), insts: vec![],
             inst_map: HashMap::new(), virts: vec![], undecided: vec![], virt_map: HashMap::new(), externs: vec![], extern_map: HashMap::new(),
-            inits: vec![], tests: vec![], pending_tests: vec![], needs: vec![], checking: vec![], need_done: HashMap::new(), dunders: HashMap::new(), changed_structs: HashSet::new(), was_class: HashSet::new(), remarks: vec![], nones: HashMap::new(), uses_threads: false, uses_python: false, spreads: HashMap::new(), literals: HashMap::new(),
-            counter: 0, depth: 0, default_depth: 0, late_checks: vec![], nesting: HashMap::new(), vain: HashMap::new(), deferred: vec![], setters: HashSet::new(), testing: false, py_slices: false, none_var: None, init_types: HashMap::new(), late_classes: vec![], par_globals: vec![], postpone: false, spawned: vec![], channels: vec![], par_calls: vec![],
-            hints: HashMap::new(), untrue: HashMap::new(), news: HashMap::new(), retyped: vec![], trimmed: HashMap::new(), empty_versions: HashSet::new(), created: HashSet::new(), class_var_set: None, class_globals: HashMap::new(), throws_into: false, rebound: HashMap::new(), literal_args: vec![], json_defs: HashMap::new(), fuse_defs: HashMap::new(), fuse_module: None,
+            inits: vec![], tests: vec![], pending_tests: vec![], needs: vec![], checking: vec![], need_done: HashMap::new(), dunders: HashMap::new(), changed_structs: HashSet::new(),
+            was_class: HashSet::new(), remarks: vec![], nones: HashMap::new(), uses_threads: false, uses_python: false, spreads: HashMap::new(), literals: HashMap::new(), counter: 0,
+            depth: 0, default_depth: 0, late_checks: vec![], nesting: HashMap::new(), vain: HashMap::new(), deferred: vec![], setters: HashSet::new(), properties: None, testing: false,
+            py_slices: false, none_var: None, init_types: HashMap::new(), late_classes: vec![], par_globals: vec![], postpone: false, spawned: vec![], channels: vec![], par_calls: vec![],
+            hints: HashMap::new(), untrue: HashMap::new(), news: HashMap::new(), retyped: vec![], trimmed: HashMap::new(), empty_versions: HashSet::new(), created: HashSet::new(),
+            class_var_set: None, class_globals: HashMap::new(), throws_into: false, rebound: HashMap::new(), literal_args: vec![], kids_of: Default::default(), lines: HashMap::new(),
+            casts: HashMap::new(), json_defs: HashMap::new(), fuse_defs: HashMap::new(), fuse_module: None, lossy: false, throws_any: false, iterator: false,
             late: late::Late::default(), inner_parallel: HashSet::new(), kernels: vec![], shaders: HashMap::new(), explains: false, into: HashMap::new(), nested: HashMap::new(), stops: HashSet::new(),
         }
     }
@@ -582,6 +611,7 @@ impl Checker {
     /// Registers a parsed module and hoists its functions, classes and aliases.
     pub fn add_module(&mut self, name: String, file: u32, stmts: Vec<Stmt>, is_std: bool) -> Res<ModId> {
         let id = self.modules.len();
+        let stmts = if is_std { stmts } else { crate::sugar::once_defaults(stmts, crate::diag::source_path(file).ends_with(".py")) };
         let mut names: HashMap<String, Sym> = HashMap::new();
         let mut spans: HashMap<String, Span> = HashMap::new();
         for s in &stmts {
@@ -616,7 +646,9 @@ impl Checker {
         if is_std && name == "_np_fuse" && !std::env::var_os("CYPRA_FUSE").is_some_and(|v| v == "off") {
             self.fuse_module = Some(self.modules.len());
         }
-        self.modules.push(Module { name, file, stmts: Rc::new(stmts), names, is_std, py_names, bound });
+        let mut gone = HashSet::new();
+        syntax::globals_deleted(&stmts, &mut gone);
+        self.modules.push(Module { name, file, stmts: Rc::new(stmts), names, is_std, py_names, bound, gone });
         Ok(id)
     }
 
@@ -1052,7 +1084,7 @@ impl Checker {
             None => self.open_result(def),
         };
         let name = match self_ty {
-            Some(s) => format!("{}.{}", self.t.show(s), def.name),
+            Some(s) => format!("{}.{}", self.t.show(s), special::shown(&def.name)),
             None => def.name.clone(),
         };
         let id = self.insts.len() as InstId;
@@ -1100,7 +1132,7 @@ impl Checker {
             return e;
         }
         let args = self.insts[id as usize].params.clone().iter().map(|p| self.t.show(*p)).collect::<Vec<_>>().join(", ");
-        e.note(format!("while checking {}({args}) for this call", def.name), at)
+        e.note(format!("while checking {}({args}) for this call", special::shown(&def.name)), at)
     }
 
     /// The same for an error that is found only when all bodies have been checked: every call on the way to the instance.
@@ -1118,7 +1150,7 @@ impl Checker {
         if fx.is_module {
             for (i, g) in self.globals.iter_mut().enumerate() {
                 if g.module == fx.module {
-                    g.ready = fx.flow.assigned.contains(&Var::G(i as u32));
+                    g.ready = fx.flow.assigned.contains(&Var::G(i as u32)) && !fx.deletes.contains(&g.name);
                 }
             }
         }
@@ -1129,7 +1161,7 @@ impl Checker {
         Fx {
             inst: id, module: i.module, self_ty: i.self_ty, tparams: i.tparams.clone(), locals: vec![], names: HashMap::new(),
             decl_path: HashMap::new(), path: vec![], open: vec![], next_stmt: 1, flow: Flow::default(), loops: vec![], is_module: false,
-            weak: HashMap::new(), product: false, globals: HashSet::new(), cells: HashSet::new(), looped: HashSet::new(), loop_names: HashSet::new(), captured: HashSet::new(), unsure: HashSet::new(), rebound: HashSet::new(), deletes: HashSet::new(), stays: HashSet::new(), touched: HashSet::new(), bound: HashSet::new(), static_dead: false, learn: false, open_decl: HashSet::new(), open_globals: HashSet::new(), split: HashSet::new(), force_new: false, py_guard: None, later: vec![], uneven: 0, known: HashMap::new(), none_params: HashSet::new(), deleted: HashMap::new(), in_loops: HashSet::new(), overrides: HashMap::new(), decl_count: HashMap::new(), decl_of: HashMap::new(),
+            weak: HashMap::new(), product: false, globals: HashSet::new(), cells: HashSet::new(), looped: HashSet::new(), loop_names: HashSet::new(), captured: HashSet::new(), unsure: HashSet::new(), rebound: HashSet::new(), deletes: HashSet::new(), stays: HashSet::new(), touched: HashSet::new(), bound: HashSet::new(), static_dead: false, learn: false, open_decl: HashSet::new(), open_globals: HashSet::new(), split: HashSet::new(), force_new: false, py_guard: None, later: vec![], uneven: 0, known: HashMap::new(), none_params: HashSet::new(), deleted: HashMap::new(), ended: HashSet::new(), walrus: HashSet::new(), in_loops: HashSet::new(), overrides: HashMap::new(), decl_count: HashMap::new(), decl_of: HashMap::new(),
             restart: false, ret: i.ret, yields: None, par: None, returns: 0, nothing: false, try_depth: 0, in_finally: false, in_except: false, init_of: None,
             self_escaped: false, annotated: HashSet::new(), annotated_globals: HashSet::new(), global_decl: HashMap::new(),
         }
@@ -1152,6 +1184,7 @@ impl Checker {
             let shared = syntax::cell_names(body);
             (fx.cells, fx.looped, fx.loop_names, fx.rebound) = (shared.names, shared.looped, shared.in_loops, shared.rebound);
             syntax::deletes(body, &mut |n| _ = fx.deletes.insert(n.to_string()));
+            syntax::walruses_in(body, &mut |n| _ = fx.walrus.insert(n.to_string()));
             fx.cells.extend(fx.overrides.keys().filter_map(|k| k.0.strip_prefix("<cell>")).map(str::to_string));
             fx.globals = syntax::global_names(body);
             fx.touched = syntax::touched_names(body);
@@ -1456,7 +1489,15 @@ impl Checker {
     pub fn declare(&mut self, fx: &mut Fx, name: &str, ty: Ty, sp: Span) -> LocalId {
         let nth = fx.number(name, sp);
         let l = fx.locals.len() as LocalId;
-        let is_struct = |t: Ty| self.kind_of(t) == Some(ClassKind::Struct) || matches!(self.t.k(t), TyK::Opt(x) if self.kind_of(*x) == Some(ClassKind::Struct));
+        // a struct, also one that lies in a tuple
+        fn is_struct_(c: &Checker, t: Ty) -> bool {
+            c.kind_of(t) == Some(ClassKind::Struct) || match c.t.k(t) {
+                TyK::Opt(x) => is_struct_(c, *x),
+                TyK::Tuple(v) => v.iter().any(|x| is_struct_(c, *x)),
+                _ => false,
+            }
+        }
+        let is_struct = |t: Ty| is_struct_(self, t);
         let store = if fx.cells.contains(name) || (fx.touched.contains(name) && is_struct(ty)) { Store::Cell } else { Store::Plain };
         let ty = match fx.overrides.get(&(name.to_string(), nth)) {
             Some(t) => *t,
@@ -1481,7 +1522,8 @@ impl Checker {
     /// Evaluates to the same value no matter what runs in between.
     pub fn settled(&self, fx: &Fx, e: &TE) -> bool {
         match &e.k {
-            TX::Local(l) => matches!(fx.locals[*l as usize].store, Store::Plain | Store::Env(_)),
+            // (`f(b=x, a=(x := 5))` passes the old x)
+            TX::Local(l) => matches!(fx.locals[*l as usize].store, Store::Plain | Store::Env(_)) && !fx.walrus.contains(&fx.locals[*l as usize].name),
             TX::Int(_) | TX::Float(_) | TX::Str(_) | TX::Bool(_) | TX::None => true,
             TX::Neg(x) | TX::Num(x) => self.settled(fx, x),
             _ => false,
@@ -1514,10 +1556,12 @@ impl Checker {
             let mut fx = self.new_fx(id);
             fx.is_module = true;
             fx.cells = syntax::comp_cells(&stmts);
+            syntax::walruses_in(&stmts, &mut |n| _ = fx.walrus.insert(n.to_string()));
+            syntax::deletes(&stmts, &mut |n| _ = fx.deletes.insert(n.to_string()));
             fx.overrides = std::mem::take(&mut overrides);
             fx.learn = learn;
             self.counter = first_counter;
-            let first_global = self.globals.len();
+            let (first_global, first_virt) = (self.globals.len(), self.virts.len());
             self.retyped.clear();
             let mut r = self.block(&mut fx, &stmts);
             let mut again = false;
@@ -1579,14 +1623,7 @@ impl Checker {
                 overrides = fx.overrides;
                 self.modules[m].names.retain(|_, s| !matches!(s, Sym::Global(_)));
                 self.insts.truncate(id as usize + 1);
-                self.inst_map.retain(|_, v| *v <= id);
-                for v in &mut self.virts {
-                    v.impls.retain(|(_, i)| *i <= id);
-                }
-                self.virts.clear();
-                self.undecided.clear();
-                self.virt_map.clear();
-                self.dunders.retain(|_, v| *v <= id);
+                self.forget(id + 1, first_virt);
                 self.pending_tests.retain(|t| t.2 != m);
                 continue;
             }

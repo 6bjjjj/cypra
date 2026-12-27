@@ -198,15 +198,37 @@ pub fn walruses_in(body: &[Stmt], out: &mut dyn FnMut(&str)) {
         subs.into_iter().for_each(|b| walruses_in(b, out));
     }
 }
-/// Names that these statements delete
+/// Names that these statements delete: `del x`, and the x of `except E as x`
 pub fn deletes(body: &[Stmt], out: &mut dyn FnMut(&str)) {
     for s in body {
-        if let SK::Del(v) = &s.kind {
-            v.iter().for_each(|t| target_names(t, out));
+        match &s.kind {
+            SK::Del(v) => v.iter().for_each(|t| target_names(t, out)),
+            SK::Try { handlers, .. } => handlers.iter().filter_map(|h| h.name.as_ref()).for_each(|n| out(n)),
+            _ => {}
         }
         let mut subs: Vec<&[Stmt]> = vec![];
         each_part(s, &mut |_| {}, &mut |b| subs.push(b));
         subs.into_iter().for_each(|b| deletes(b, out));
+    }
+}
+/// Global variables that functions in these statements delete
+pub fn globals_deleted(body: &[Stmt], out: &mut HashSet<String>) {
+    for s in body {
+        let mut subs: Vec<&[Stmt]> = vec![];
+        each_part(s, &mut |_| {}, &mut |b| subs.push(b));
+        let mut defs: Vec<&[Stmt]> = vec![];
+        match &s.kind {
+            SK::Def(f) | SK::Test(_, f) => defs.extend(f.body.as_deref()),
+            SK::Class(c) => defs.extend(c.methods.iter().filter_map(|m| m.body.as_deref())),
+            _ => {}
+        }
+        for d in &defs {
+            let mine = global_names(d);
+            if !mine.is_empty() {
+                deletes(d, &mut |n| if mine.contains(n) { out.insert(n.to_string()); });
+            }
+        }
+        subs.into_iter().chain(defs).for_each(|b| globals_deleted(b, out));
     }
 }
 /// Names that functions in these statements declare with `global`
@@ -673,7 +695,11 @@ pub fn touched_names(body: &[Stmt]) -> HashSet<String> {
     st(body, &mut changed);
     let mut defs = vec![];
     nested_defs(body, &mut defs);
-    let captured: HashSet<String> = defs.into_iter().flat_map(free_names).collect();
+    let mut captured: HashSet<String> = defs.into_iter().flat_map(free_names).collect();
+    // a generator expression runs later as well
+    lazy_reads_in(body, &mut |n| {
+        captured.insert(n.to_string());
+    });
     changed.retain(|n| captured.contains(n));
     changed
 }
@@ -788,6 +814,12 @@ pub fn mentions_method(s: &Stmt, me: &str, name: &str) -> bool {
     r || subs.into_iter().any(|b| b.iter().any(|s| mentions_method(s, me, name)))
 }
 
+/// Does a `:=` in this expression set the name?
+pub fn sets_name(e: &Expr, name: &str) -> bool {
+    let mut hit = false;
+    walruses(e, &mut |n| hit |= n == name);
+    hit
+}
 pub fn uses_name(e: &Expr, name: &str) -> bool {
     let mut s = HashSet::new();
     expr_names(e, &mut s);

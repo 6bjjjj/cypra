@@ -409,6 +409,7 @@ CY_TEXT(cy_str_num, CY_V(u64, front), CY_V(i64, n), CY_V(i64, v)) /* n < 8 bytes
 void cy_sb_pad(CySB* sb, u64 v, bool neg, int width, int how);
 void cy_sb_fixed(CySB* sb, f64 v, int width, int prec, const CyLoc* loc);
 CY_FUNC(void, cy_fmt_i64, CY_V(CySB*, sb), CY_V(i64, v), CY_S(spec), CY_V(const CyLoc*, loc))
+CY_FUNC(void, cy_fmt_bool, CY_V(CySB*, sb), CY_V(i64, v), CY_S(spec), CY_V(const CyLoc*, loc))
 CY_FUNC(void, cy_fmt_u64, CY_V(CySB*, sb), CY_V(u64, v), CY_S(spec), CY_V(const CyLoc*, loc))
 CY_FUNC(void, cy_fmt_f64, CY_V(CySB*, sb), CY_V(f64, v), CY_S(spec), CY_V(const CyLoc*, loc))
 CY_FUNC(void, cy_fmt_str, CY_V(CySB*, sb), CY_S(v), CY_S(spec), CY_V(const CyLoc*, loc))

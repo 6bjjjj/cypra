@@ -2,6 +2,9 @@
 use super::*;
 use crate::ast::BinOp;
 
+/// Marks the end of what a generator does when it is made
+pub const BEGIN: &str = "/* begun */ ";
+
 /// Visits nested statement lists and expressions of a statement.
 pub fn walk(s: &TS, fe: &mut dyn FnMut(&TE), fs: &mut dyn FnMut(&[TS])) {
     match &s.k {
@@ -319,6 +322,13 @@ impl Gen<'_> {
             return;
         }
         match &s.k {
+            SX::Expr(TE { k: TX::Op("iter.pass", v), .. }) => self.f.pass = Some((self.ex(&v[0]), v.get(1).map_or(String::new(), |x| self.ex(x) + "; "))),
+            // the place where a new generator waits: its handlers are there already
+            SX::Expr(TE { k: TX::Op("iter.begin", _), .. }) => {
+                self.f.yields += 1;
+                self.f.begin = self.f.yields;
+                self.resume(o, self.f.begin);
+            }
             SX::Expr(e) => {
                 if self.join_append(o, s) {
                     return;
@@ -328,6 +338,7 @@ impl Gen<'_> {
                     writeln!(o, "{x};").unwrap();
                 }
             }
+            SX::Set(..) | SX::Aug(..) if self.lane_count(s).is_some() => o.push_str(&self.lane_count(s).expect("just asked")),
             SX::Set(p, v) => {
                 let outer = std::mem::replace(&mut self.storing, p);
                 if !self.count_pair(o, s) {
@@ -447,24 +458,41 @@ impl Gen<'_> {
             SX::Yield(v) => {
                 self.f.yields += 1;
                 let n = self.f.yields;
-                let x = self.ex(v);
+                let begins = matches!(v.k, TX::Op("generator.begin", _));
+                let x = if begins { String::new() } else { self.ex(v) };
                 // handlers live on the C stack: take them down while suspended and set them up again afterwards
                 let hs: Vec<String> = self.f.cleanups.iter().filter_map(|c| c.handler.clone()).collect();
-                writeln!(o, "*out = {x};").unwrap();
+                if begins {
+                    o.push_str(BEGIN);
+                } else {
+                    writeln!(o, "*out = {x};").unwrap();
+                }
                 for h in hs.iter().rev() {
                     writeln!(o, "CY_POP({h});").unwrap();
                 }
-                writeln!(o, "g->state = {n}; return true; Y{n}:;").unwrap();
-                for h in &hs {
-                    writeln!(o, "if (!CY_TRY({h})) goto H{h};").unwrap();
-                }
-                if self.c.throws_into {
-                    writeln!(o, "if (CY_UNLIKELY(g->thrown != 0)) bg_iter_raise(&g->thrown);").unwrap();
-                }
+                writeln!(o, "g->state = {n}; return true;").unwrap();
+                self.resume(o, n);
             }
             SX::Block(b) => self.block(o, b),
             SX::ParFor { gpu: Some(k), .. } => self.card_loop(o, s, *k),
             SX::ParFor { .. } => self.par_for(o, s, None),
+        }
+    }
+
+    /// The place where a generator goes on after its `yield` number n
+    fn resume(&mut self, o: &mut String, n: u32) {
+        writeln!(o, "Y{n}:;").unwrap();
+        for h in self.f.cleanups.iter().filter_map(|c| c.handler.as_ref()) {
+            writeln!(o, "if (!CY_TRY({h})) goto H{h};").unwrap();
+        }
+        let pass = self.f.pass.take();
+        if self.c.throws_into {
+            // `yield from it` hands an exception on: it is raised where `it` waits, and what `it` does with it is its next value or its end
+            let what = match pass {
+                Some((it, close)) => format!("{{ CyExc* x_ = g->thrown; g->thrown = 0; const bool ends_ = {}; if (ends_ && !{it}->plain) {{ {close}}} if (ends_ || {it}->plain) bg_iter_raise(&x_); {it}->thrown = x_; }}", self.closes("x_")),
+                None => "bg_iter_raise(&g->thrown);".into(),
+            };
+            writeln!(o, "if (CY_UNLIKELY(g->thrown != 0)) {what}").unwrap();
         }
     }
 
@@ -551,6 +579,23 @@ impl Gen<'_> {
             }
         }
     }
+    /// `p = v`: must the value be known before the place is looked for? Python has this order, and C none: it shows when the place calls something that
+    /// changes what the value reads (`pool.new().n = pool.count`), and when both raise.
+    fn value_first(&self, p: &TE, v: &TE) -> bool {
+        let (mut place, mut raises, mut root) = (0, false, p);
+        walk_expr(p, &mut |x| (place, raises) = (place.max(self.eff(x)), raises || self.may_raise(x)), &mut |_| {});
+        while let TX::Field(b, ..) | TX::Unwrap(b, false) | TX::TupleGet(b, _) = &root.k {
+            root = b;
+        }
+        if let TX::Index(l, i) = &root.k {
+            raises &= self.may_raise(l) || self.may_raise(i) || !(self.nest_has(i) || self.is_sure(root));
+        }
+        match self.eff(v) {
+            0 => place == 2 && exprs::has_walrus(p),
+            1 => place == 2 || raises && self.may_raise(v),
+            _ => true,
+        }
+    }
     pub(super) fn set_plain(&mut self, o: &mut String, p: &TE, v: &TE) {
         if let TX::Field(b, k, _) = &p.k {
             if let Some(n) = self.field_inside(b.ty, *k) {
@@ -612,7 +657,7 @@ impl Gen<'_> {
         let room = if let TX::Local(l) = p.k { self.room_for(l, v) } else { None };
         let x = room.or_else(|| self.appended(p, v)).unwrap_or_else(|| self.ex(v));
         let pl = self.place(p);
-        if matches!(p.k, TX::Local(_) | TX::Global { .. }) || self.eff(v) < 2 {
+        if matches!(p.k, TX::Local(_) | TX::Global { .. }) || !self.value_first(p, v) {
             writeln!(o, "{pl} = {x};").unwrap();
         } else {
             let t = self.tmp();
@@ -868,7 +913,8 @@ impl Gen<'_> {
     pub(super) fn for_loop(&mut self, o: &mut String, srcs: &[LoopSrc], b: &[TS], e: &[TS]) {
         // variables whose use is checked at run time get their value here
         let marks: String = srcs.iter().flat_map(|s| s.vars.iter()).filter(|v| **v != u32::MAX).map(|v| self.mark(*v)).collect();
-        if e.is_empty() && marks.is_empty() && self.crc_loop(o, srcs, b) { return; }
+        if e.is_empty() && self.linear_rounds(o, srcs, b) { return; }
+        let front = self.linear_front(srcs, b);
         if let ([s], true) = (srcs, e.is_empty() && marks.is_empty()) {
             if let Some(kernel) = self.row_product(s, b).or_else(|| self.many_sums(s, b)) {
                 o.push_str(&kernel);
@@ -879,7 +925,7 @@ impl Gen<'_> {
                 return;
             }
         }
-        if self.shared_loop(o, srcs, b, e) || self.masked(o, srcs, b, e) {
+        if front.is_none() && (self.shared_loop(o, srcs, b, e) || self.masked(o, srcs, b, e)) {
             return;
         }
         // lists that stay as they are while the loop walks over them
@@ -896,7 +942,8 @@ impl Gen<'_> {
                 self.f.still.extend(stays.map(|gc| (s as *const LoopSrc, gc)));
             }
         }
-        if !(marks.is_empty() && (e.is_empty() && self.lane_loop(o, srcs, b) || e.is_empty() && self.sum_loop(o, srcs, b) || self.table_loop(o, srcs, b, e) || self.fast_nest(o, srcs, b, e))) {
+        self.f.front = front;
+        if self.f.front.is_some() || !(marks.is_empty() && (e.is_empty() && self.lane_loop(o, srcs, b) || e.is_empty() && self.sum_loop(o, srcs, b) || self.table_loop(o, srcs, b, e) || self.fast_nest(o, srcs, b, e))) {
             self.any_loop(o, srcs, b, e, &marks);
         }
         self.f.still.truncate(outer);
@@ -906,10 +953,10 @@ impl Gen<'_> {
     fn lane_loop(&mut self, o: &mut String, srcs: &[LoopSrc], b: &[TS]) -> bool {
         let [s] = srcs else { return false };
         let (true, Some(v)) = (self.f.side, self.counting(s)) else { return false };
-        let Some(mut apart) = self.rounds_apart(v, b) else { return false };
-        apart.sets.insert(v);
+        // (whether two lists of lists share rows is asked by lanes_before alone)
+        let Some(apart) = self.promised(v, b) else { return false };
         let after = self.used_outside(b, &apart.sets);
-        let Some(lanes) = self.find_lanes(v, b, after) else { return false };
+        let Some(lanes) = self.find_lanes(v, b, after, false) else { return false };
         let begin = o.len();
         o.push_str("{\n");
         let (mut conds, mut pre, mut steps) = (vec![], String::new(), vec![]);
@@ -926,7 +973,8 @@ impl Gen<'_> {
         true
     }
     pub fn any_loop(&mut self, o: &mut String, srcs: &[LoopSrc], b: &[TS], e: &[TS], marks: &str) {
-        if marks.is_empty() && self.row_loops(o, srcs, b, e) {
+        let front = self.f.front.take();
+        if front.is_none() && marks.is_empty() && self.row_loops(o, srcs, b, e) {
             return;
         }
         o.push_str("{\n");
@@ -945,6 +993,7 @@ impl Gen<'_> {
         }
         // zip(d, learn(d)): what was put into d before the first round is no change during the loop
         self.read_sizes(o, srcs, outer);
+        if let Some(f) = front { self.linear_write(o, f, &conds, &pre); }
         self.presize(o, srcs, b, &conds);
         self.fill_few(o, srcs, b, &conds, &pre);
         let cond = if conds.is_empty() { "1".to_string() } else { conds.join(" && ") };
@@ -962,7 +1011,7 @@ impl Gen<'_> {
         self.blocks(o, srcs, &conds, &pre, &steps, b);
         if marks.is_empty() { self.in_turns(o, srcs, &conds, &pre, &steps, b, e); }
         let head = format!("{}for (; {cond}; {})", self.unrolled(srcs, b), steps.join(", "));
-        if marks.is_empty() { self.lanes_before(o, srcs, &conds, b, e); }
+        if marks.is_empty() { self.lanes_before(o, srcs, &conds, &pre, b, e); }
         pre += &ahead;
         if !(self.f.side && self.wrapped_loop(o, srcs, &conds, &steps, &pre, b, e)) { self.loop_with(o, &head, &pre, b, e); }
         o.push_str(if many { "}\n}\n" } else { "}\n" });
@@ -1471,7 +1520,8 @@ impl Gen<'_> {
             let ct = self.cty(t);
             write!(ctx, "{ct} r{l}[256]; ").unwrap();
             writeln!(pro, "  {ct} v{l} = {};", identity(self, *op, t)).unwrap();
-            writeln!(epi, "  c->r{l}[chunk] = v{l};").unwrap();
+            // these numbers lie on the stack of the thread that waits here, and its collector may look at that at the same moment (mark_conservative)
+            writeln!(epi, "  __atomic_store(&c->r{l}[chunk], &v{l}, __ATOMIC_RELAXED);").unwrap();
             let v = self.var(*l);
             let e = self.bin_text(*op, t, &v, t, None, &format!("c{m}.r{l}[k_]"), t, None, s.sp);
             writeln!(fold, "  {v} = {e};").unwrap();
@@ -1500,7 +1550,7 @@ impl Gen<'_> {
         self.f.body_now = Some(&body[..]);
         let mut side = String::new();
         if self.f.side && reductions.is_empty() {
-            if let Some((text, wide)) = self.find_lanes(*var, body, false).and_then(|l| Some((self.write_lanes(*var, "c->base + i_", &l)?, l.side()))) {
+            if let Some((text, wide)) = self.find_lanes(*var, body, false, false).and_then(|l| Some((self.write_lanes(*var, "c->base + i_", &l)?, l.side()))) {
                 side = format!("  if (!c->serial_) {{\n{}}}\n", Self::lane_blocks(&text, "i_", "hi", wide));
             }
         }
@@ -1547,17 +1597,18 @@ impl Gen<'_> {
         // second name can only be recognised at run time.
         let mut written: Vec<LocalId> = vec![];
         deep(body, &mut |_| {}, &mut |s| {
-            fn list_of(e: &TE) -> Option<LocalId> {
-                match &e.k {
-                    TX::Index(b, _) => if let TX::Local(l) = b.k { Some(l) } else { None },
-                    TX::Field(b, ..) => list_of(b),
-                    _ => None,
-                }
-            }
             if let SX::Set(p, _) | SX::Aug(p, ..) = &s.k {
                 written.extend(list_of(p).filter(|l| captures.contains(l) && !written.contains(l)));
             }
         });
+        // `out[i].move(1)`: a method that changes the struct in the element
+        let mut called: Vec<(InstId, LocalId)> = vec![];
+        deep(body, &mut |e| if let TX::Call(i, a) = &e.k { called.extend(a.first().and_then(list_of).map(|l| (*i, l))) }, &mut |_| {});
+        for (i, l) in called {
+            if captures.contains(&l) && !written.contains(&l) && crate::effects::order::changes_self(self.c, i, &mut HashSet::new()) {
+                written.push(l);
+            }
+        }
         // The list may also be part of an object that the loop reads: row = grid[0], and the loop reads grid. Then the iterations run in
         // order on this thread, with the result of an ordinary loop.
         let mut shared: Vec<String> = vec![];
@@ -1568,11 +1619,8 @@ impl Gen<'_> {
             }
             let x = self.var(*w);
             let mut roots: Vec<(String, Ty)> = captures.iter().filter(|r| !written.contains(r)).map(|r| (self.var(*r), self.f.locals[*r as usize].ty)).collect();
-            deep(body, &mut |e| {
-                if let TX::Global { id, .. } = &e.k {
-                    roots.push((format!("g{id}"), e.ty));
-                }
-            }, &mut |_| {});
+            // global variables, also those that only a function reads which the loop calls
+            roots.extend(self.globals_behind(body).into_iter().map(|g| (format!("g{g}"), self.c.globals[g as usize].ty)));
             if self.f.env.is_some() {
                 roots.push((if self.f.gen { "g->env".into() } else { "env_".to_string() }, UNIT)); // any captured variable
             }
@@ -1601,6 +1649,10 @@ impl Gen<'_> {
         }
         shared.sort();
         shared.dedup();
+        // a negative place counts from the end: when the loop goes on beyond 0, two iterations may have the same element
+        if !written.is_empty() && !matches!(lo.k, TX::Int(v) if v >= 0) {
+            shared.push(format!("(c{m}.base < 0 && e{m} > 0)"));
+        }
         shared.extend(way.as_ref().map(|w| w.serial.clone()));
         for (k, w) in written.iter().enumerate().filter(|_| way.is_none()) {
             for r in captures {
@@ -1621,6 +1673,15 @@ impl Gen<'_> {
             writeln!(o, "i64 m_ = cy_par_chunks(n_); for (i64 k_ = 0; k_ < m_; k_++) {{\n{fold}}}").unwrap();
         }
         o.push_str("}}\n");
+    }
+}
+
+/// The list whose element, or a part of it, this place is
+fn list_of(e: &TE) -> Option<LocalId> {
+    match &e.k {
+        TX::Index(b, _) => if let TX::Local(l) = b.k { Some(l) } else { None },
+        TX::Field(b, ..) | TX::TupleGet(b, _) | TX::Unwrap(b, _) | TX::Cast(b, _) => list_of(b),
+        _ => None,
     }
 }
 

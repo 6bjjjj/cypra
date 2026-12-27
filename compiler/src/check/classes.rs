@@ -473,6 +473,9 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
 
     /// Own methods, then the parent chain, then trait defaults, then abstract declarations.
     pub fn find_method(&mut self, ty: Ty, name: &str) -> Res<Option<Method>> {
+        if name.starts_with('$') && !name.starts_with("$into ") {
+            return self.hidden(ty, name); // see special.rs
+        }
         if name.starts_with("$into ") {
             // a version of a method that changes what it would return, see copies.rs
             let mut cur = Some(ty);
@@ -528,31 +531,7 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
         if self.class_def(c).kind == ClassKind::Trait {
             return true;
         }
-        if self.class_def(c).kind != ClassKind::Class {
-            return false;
-        }
-        let mut seen = HashSet::from([c]);
-        let mut todo = vec![c];
-        while let Some(p) = todo.pop() {
-            for (i, e) in self.classes.iter().enumerate() {
-                let i = i as u32;
-                if seen.contains(&i) || e.def.bases.is_empty() {
-                    continue;
-                }
-                let derives = e.def.bases.iter().any(|b| match &b.kind {
-                    TK::Name(n, _) => matches!(self.lookup_dotted(e.module, n), Some(Sym::Class(x)) if x == p),
-                    _ => false,
-                });
-                if derives {
-                    if e.def.methods.iter().any(|m| m.name == name) {
-                        return true;
-                    }
-                    seen.insert(i);
-                    todo.push(i);
-                }
-            }
-        }
-        false
+        self.class_def(c).kind == ClassKind::Class && (name.starts_with("$static ") || name.starts_with("$any ") || self.below(c).into_iter().any(|k| self.class_def(k).methods.iter().any(|m| m.name == name)))
     }
 
     pub fn is_sub(&mut self, a: Ty, b: Ty) -> Res<bool> {
@@ -843,6 +822,7 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
                 },
             },
         };
+        self.runtime_errors(recv)?;
         let v = self.virts.len() as u32;
         self.virts.push(Virt { recv, method: name.to_string(), params: params.clone(), given: given.clone(), ret, impls: vec![], span: at });
         self.virt_map.insert((recv, name.to_string(), params, given), v);
@@ -892,9 +872,16 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
         let total = m.def.params.len() - 1;
         match self.trimmed_def(&m.def, &given) {
             Some(d) => m.def = d,
+            None if name.starts_with('$') => {
+                let why = format!("it takes {total} argument(s) but {} given", params.len());
+                let i = self.no_version(&m, params, &why, at)?;
+                self.virts[v as usize].impls.push((ty, i));
+                return Ok(());
+            }
             None => return Err(Error::new(m.def.span, format!("override of '{name}' takes {total} parameter(s) but the call passes {}", params.len())).note("called here", at)),
         }
-        for (p, want) in m.def.params.iter().skip(1).zip(&params) {
+        let hidden = name.starts_with('$');
+        for (p, want) in m.def.params.iter().skip(1).zip(&params).filter(|_| !hidden) {
             if let Some(t) = &p.ty {
                 let t = self.resolve_type(t, m.module, &env)?;
                 if !self.t.can_unify(t, *want) {
@@ -904,7 +891,8 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
         }
         self.virts[v as usize].impls.push((ty, u32::MAX));
         let slot = self.virts[v as usize].impls.len() - 1;
-        let inst = match self.instantiate(None, &m.def, m.module, Some(m.owner), None, params, HashMap::new(), at) {
+        let made = if hidden { self.version(&m, params.clone(), at) } else { self.instantiate(None, &m.def, m.module, Some(m.owner), None, params.clone(), HashMap::new(), at) };
+        let inst = match made {
             Ok(i) => i,
             Err(e) => {
                 self.virts[v as usize].impls.remove(slot);
@@ -927,6 +915,11 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
                     return Ok(());
                 }
             }
+        }
+        if hidden {
+            let why = format!("its result is {}, but other classes have {}", self.t.show(got), self.t.show(ret));
+            self.virts[v as usize].impls[slot].1 = self.no_version(&m, params, &why, at)?;
+            return Ok(());
         }
         // Un-annotated methods returning different subclasses: widen while nobody depends on it.
         Err(Error::new(m.def.span, format!("override of '{name}' returns {} but other versions return {}", self.t.show(got), self.t.show(ret)))

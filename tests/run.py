@@ -1,4 +1,4 @@
-"""Runs the Cypra test suite. Usage: python tests/run.py [filter ...] [--update] [--native] [--cores] [-j N] [--cypra PATH]
+"""Runs the Cypra test suite. Usage: python tests/run.py [filter ...] [--update] [--native] [--cores] [-j N] [--cypra PATH] [--part K/N]
 
   lang/py_*.cyp      must print exactly what Python prints; the same for lang/py_*.py
   lang/, regress/    output and exit code are compared with the .out file next to the program (--update writes it)
@@ -7,6 +7,7 @@
   examples/          must pass `cypra check`
   rt/                the tests of the runtime in C, each built in several ways (RT below), with the C compiler that cypra uses
 
+With --part 2/3 only every third test runs, beginning with the second one: a slow machine can do the suite in pieces.
 With --cores (always for programs with `cores` in their name) loops run on all cores by themselves, also when that does not pay."""
 import concurrent.futures as cf, contextlib, ctypes.util, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -25,6 +26,7 @@ if cores: args.remove("--cores")
 jobs = int(option("-j", max(2, (os.cpu_count() or 4) // 2)))
 exe = "cypra.exe" if os.name == "nt" else "cypra"
 cypra = str(Path(option("--cypra", os.environ.get("CYPRA", ROOT / "build/bin" / exe))).resolve())
+part, parts = map(int, option("--part", "1/1").split("/"))
 update = "--update" in args
 filters = [a for a in args if not a.startswith("-")]
 env = dict(os.environ, CYPRA_STD=str(ROOT / "std"), PYTHONIOENCODING="utf-8", NO_COLOR="1", CYPRA_WINDOW="hidden", CYPRA_AUDIO="off", CYPRA_STRICT="1")
@@ -135,6 +137,7 @@ if os.name != "nt": files = [p for p in files if not p.read_text(encoding="utf-8
 if os.name != "nt" and not ctypes.util.find_library("EGL"): files = [p for p in files if not p.read_text(encoding="utf-8").startswith("# needs OpenGL")]
 if not cores and not native: files += [ROOT / "tests/rt" / n for n in RT]
 files = [p for p in files if (not filters or any(f in p.as_posix() for f in filters)) and not p.name.startswith("_")]
+files = files[part - 1::parts]
 start, bad = time.time(), 0
 with cf.ThreadPoolExecutor(jobs) as pool:
     for p, problem in zip(files, pool.map(run, files)):

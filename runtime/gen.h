@@ -88,6 +88,79 @@ CY_INLINE int bg_vfirst16(bg_vec16 m) {
 #endif
 
 /* Do two ranges of memory, given by their first and last element, have nothing in common? */
+/* p[k * 32 + i] = y[i][from + k] for i < w, k < n: the numbers of up to 32 lists side by side (tables.rs) */
+typedef struct __attribute__((may_alias)) BgAnyList { CY_LIST_FIELDS(void) } BgAnyList;
+#ifdef __clang__
+#define BG_MIX(M, a, b, ...) __builtin_shufflevector(a, b, __VA_ARGS__)
+#else
+#define BG_MIX(M, a, b, ...) __builtin_shuffle(a, b, (M){ __VA_ARGS__ })
+#endif
+#define BG_SIDE(E, V, M) \
+CY_INLINE void bg_side_##E(E* p, const void* y, int w, i64 from, i64 n) { \
+  const BgAnyList* const* const ys = y; \
+  int i = 0; \
+  for (; i + 4 <= w; i += 4) { \
+    const E *const a = (const E*)ys[i]->data + from, *const b = (const E*)ys[i + 1]->data + from, *const c = (const E*)ys[i + 2]->data + from, *const d = (const E*)ys[i + 3]->data + from; \
+    i64 k = 0; \
+    for (; k + 4 <= n; k += 4) { \
+      const V a4 = *(const V*)(a + k), b4 = *(const V*)(b + k), c4 = *(const V*)(c + k), d4 = *(const V*)(d + k); \
+      const V ab = BG_MIX(M, a4, b4, 0, 4, 2, 6), AB = BG_MIX(M, a4, b4, 1, 5, 3, 7), cd = BG_MIX(M, c4, d4, 0, 4, 2, 6), CD = BG_MIX(M, c4, d4, 1, 5, 3, 7); \
+      E* const q = p + k * 32 + i; \
+      *(V*)q = BG_MIX(M, ab, cd, 0, 1, 4, 5); *(V*)(q + 32) = BG_MIX(M, AB, CD, 0, 1, 4, 5); *(V*)(q + 64) = BG_MIX(M, ab, cd, 2, 3, 6, 7); *(V*)(q + 96) = BG_MIX(M, AB, CD, 2, 3, 6, 7); \
+    } \
+    for (; k < n; k++) { E* const q = p + k * 32 + i; q[0] = a[k]; q[1] = b[k]; q[2] = c[k]; q[3] = d[k]; } \
+  } \
+  for (; i < w; i++) { const E* const a = (const E*)ys[i]->data + from; for (i64 k = 0; k < n; k++) p[k * 32 + i] = a[k]; } \
+}
+typedef f64 BgD4 __attribute__((vector_size(32), aligned(8), may_alias));
+typedef i64 BgL4 __attribute__((vector_size(32)));
+typedef f32 BgF4 __attribute__((vector_size(16), aligned(4), may_alias));
+typedef int BgJ4 __attribute__((vector_size(16)));
+BG_SIDE(f64, BgD4, BgL4)
+BG_SIDE(f32, BgF4, BgJ4)
+/* Is none of the n rows this list? For a loop with a rounds of b rounds (apart.rs); false, too, when looking takes long beside them. */
+static inline CY_UNUSED bool bg_no_row(void* const* rows, i64 n, const void* list, i64 a, i64 b) {
+  if (n > 256 && (f64)n > 256 + (f64)a * (f64)b / 8) return false;
+  u64 same = 0;
+  for (i64 i = 0; i < n; i++) same |= rows[i] == list;
+  return !same;
+}
+/* Are the rows from first to last, in either direction, all different lists, and none of them one of the many[i] lists in others[i]? */
+static CY_UNUSED __attribute__((noinline)) bool bg_rows_apart(void* const* rows, i64 n, i64 first, i64 last, int k, void* const* const* others, const i64* many) {
+  if (first > last) { const i64 x = first; first = last; last = x; }
+  if (first < 0 || last >= n) return false;
+  const i64 count = last - first + 1;
+  i64 all = 0;
+  for (int i = 0; i < k; i++) all += many[i];
+  if (count > 1 << 20 || all > 16 * count + 1024) return false;
+  u64 mask = 31;
+  while (mask < 2 * (u64)count) mask = 2 * mask + 1;
+  void** const set = __builtin_calloc(mask + 1, sizeof *set);
+  bool ok = set != NULL;
+#define BG_SLOT(p) u64 h = (u64)(uintptr_t)(p) * 0x9E3779B97F4A7C15ull >> 32 & mask; while (set[h] && set[h] != (p)) h = (h + 1) & mask
+  for (i64 i = first; ok && i <= last; i++) { BG_SLOT(rows[i]); ok = !set[h]; set[h] = rows[i]; }
+  for (int j = 0; ok && j < k; j++) for (i64 i = 0; ok && i < many[j]; i++) { BG_SLOT(others[j][i]); ok = !set[h]; }
+#undef BG_SLOT
+  __builtin_free(set);
+  return ok;
+}
+/* Places of one list that rounds of a loop store to and use, see `far` in cgen/depend.rs: s0 and s1 are the place that is stored to in the round with the least and the largest counter,
+   r0 and r1 the other place there, or r all that it can be. A place below 0 counts from the end of the list: then nothing is known. */
+typedef struct { i64 lo, hi; } BgSpan;
+static inline CY_UNUSED bool bg_low(i64 s0, i64 s1, i64 r0, i64 r1) { return (s0 | s1 | r0 | r1) >= 0; }
+/* Both move by k in each round: the round that stores to the place of this one is d / k rounds later. `way`: -1 when the loop goes down; `side` rounds are done together; `before`: they read
+   before they store; `own`: a round may meet itself. */
+static inline CY_UNUSED bool bg_far(i64 s0, i64 s1, i64 r0, i64 r1, i64 k, i64 way, i64 side, bool before, bool own) {
+  if ((s0 | s1 | r0 | r1) < 0) return false;
+  const i64 d = r0 - s0;
+  if (d == 0) return own;
+  if (d % k != 0) return true;
+  const i64 t = d / k * way;
+  return t >= side || t <= -side || (before && t > 0);
+}
+static inline CY_UNUSED bool bg_beside(i64 s0, i64 s1, BgSpan r) { return (s0 | s1 | r.lo) >= 0 && ((s0 < r.lo && s1 < r.lo) || (s0 > r.hi && s1 > r.hi)); }
+/* All distances are multiples of n, and the rounds that are done together do not come that far. */
+static inline CY_UNUSED bool bg_turns(i64 s0, i64 s1, BgSpan r, i64 far, i64 n) { return (s0 | s1 | r.lo) >= 0 && far < (n < 0 ? -n : n); }
 static inline CY_UNUSED bool bg_apart(const char* a, const char* b, const char* c, const char* d) { return b < c || d < a; }
 /* Smallest and largest product of two ranges; false on overflow */
 static inline CY_UNUSED bool bg_span_mul(i64 a, i64 b, i64 c, i64 d, i64* lo, i64* hi) {
@@ -190,16 +263,23 @@ CY_INLINE void bg_learn(u32* room, i64 n) {
 /* The processor gives -2**63 for a float that no i64 holds: the only result that needs a second look. bg_f2i_: from an f32 without a detour */
 #if defined(__SSE2__) && defined(__x86_64__)
 /* Not the intrinsics: gcc 13 calculates them itself for a number that it knows, but as 2**63 - 1 for one that is too large and as 0 for nan */
+#ifdef __clang__ /* knows no %v; what it calculates itself is what the processor gives */
+#define BG_CVT_cvttsd2si(v) (i64)__builtin_ia32_cvttsd2si64((double __attribute__((vector_size(16)))){ v })
+#define BG_CVT_cvttss2si(v) (i64)__builtin_ia32_cvttss2si64((float __attribute__((vector_size(16)))){ v })
+#else
+#define BG_CVT_cvttsd2si(v) ({ i64 c_; __asm__("%vcvttsd2si %1, %0" : "=r"(c_) : "xm"(v)); c_; })
+#define BG_CVT_cvttss2si(v) ({ i64 c_; __asm__("%vcvttss2si %1, %0" : "=r"(c_) : "xm"(v)); c_; })
+#endif
 #define BG_F2I(v, instruction) ({ \
   i64 r_; \
   if (__builtin_constant_p(v) && (v) >= -0x1p63 && (v) < 0x1p63) r_ = (i64)(v); \
   else { \
-    __asm__("%v" instruction " %1, %0" : "=r"(r_) : "xm"(v)); \
+    r_ = BG_CVT_##instruction(v); \
     if (CY_UNLIKELY(r_ == INT64_MIN)) r_ = cy_f2i(v, loc); \
   } \
   r_; })
-CY_INLINE i64 bg_f2i(f64 v, const CyLoc* loc) { return BG_F2I(v, "cvttsd2si"); }
-CY_INLINE i64 bg_f2i_(f32 v, const CyLoc* loc) { return BG_F2I(v, "cvttss2si"); }
+CY_INLINE i64 bg_f2i(f64 v, const CyLoc* loc) { return BG_F2I(v, cvttsd2si); }
+CY_INLINE i64 bg_f2i_(f32 v, const CyLoc* loc) { return BG_F2I(v, cvttss2si); }
 #else
 CY_INLINE i64 bg_f2i(f64 v, const CyLoc* loc) { return CY_LIKELY(v >= -0x1p63 && v < 0x1p63) ? (i64)v : cy_f2i(v, loc); }
 CY_INLINE i64 bg_f2i_(f32 v, const CyLoc* loc) { return bg_f2i(v, loc); }
@@ -228,7 +308,7 @@ CY_INLINE bool bg_divides_any(i64 b, i64 a) {
   if (CY_LIKELY(BG_NEAR(a) & BG_NEAR(b))) return bg_divides(b, a);
   return b == -1 || a % b == 0;
 }
-CY_INLINE bool bg_divides_or(i64 b, i64 a, const CyLoc* loc) { if (CY_UNLIKELY(b == 0)) cy_fail_zerodiv(loc); return bg_divides_any(b, a); }
+CY_INLINE bool bg_divides_or(i64 b, i64 a, const CyLoc* loc) { if (CY_UNLIKELY(b == 0)) cy_fail_zero_mod(loc); return bg_divides_any(b, a); }
 /* a % b and a // b for a constant b > 0 in 32 bits, for blocks with narrow numbers (cgen/narrow.rs) */
 CY_INLINE i32 bg_modn(i32 a, i32 b) { const i32 r = a % b; return r + (r >> 31 & b); }
 CY_INLINE i32 bg_divn(i32 a, i32 b) { const i32 r = a % b; return a / b - (r < 0); }
@@ -414,39 +494,54 @@ CY_INLINE i64 bg_div_by(i64 x, i64 n, BgInv v, const CyLoc* loc) { return CY_LIK
 CY_INLINE i64 bg_mod_by(i64 x, i64 n, BgInv v, const CyLoc* loc) { return CY_LIKELY((u64)x < v.lim) && !BG_KNOWN(n) ? (i64)((u64)x - bg_upper(v.m, (u64)x) * (u64)n) : cy_mod(x, n, loc); }
 CY_INLINE u64 bg_udiv_by(u64 x, u64 n, BgInv v, const CyLoc* loc) { return CY_LIKELY(x < v.lim) && !BG_KNOWN(n) ? bg_upper(v.m, x) : cy_udiv(x, n, loc); }
 CY_INLINE u64 bg_umod_by(u64 x, u64 n, BgInv v, const CyLoc* loc) { return CY_LIKELY(x < v.lim) && !BG_KNOWN(n) ? x - bg_upper(v.m, x) * n : cy_umod(x, n, loc); }
-/* A CRC of 32 bits, lowest bit first, over n bytes (crc.rs): eight rounds of `c = c >> 1 ^ (c & 1 ? P : 0)` for each byte. t: what eight rounds make of 0 to 255.
+/* A CRC of 32 bits, lowest bit first, over n bytes (linear.rs): eight rounds of `c = c >> 1 ^ (c & 1 ? P : 0)` for each byte. t: what eight rounds make of 0 to 255.
    A round is a product with x in the polynomials modulo x^32 + P, so 16 bytes may move on over the next ones with two products without carry, four times 16
    side by side; k: x^544, x^480, x^160 and x^96 modulo x^32 + P, with their bits in the opposite order. (Intel, "Fast CRC computation for generic polynomials
    using PCLMULQDQ".) Any P will do. A processor without that instruction takes the bytes one by one. */
 #if defined(__x86_64__)
 typedef long long BgCrc __attribute__((vector_size(16)));
-__attribute__((target("pclmul,sse4.1,ssse3"))) static inline BgCrc bg_crc_over(BgCrc x, BgCrc k, const u8* d) {
-  BgCrc next; memcpy(&next, d, 16);
+/* 16 bytes, on demand with the bits of each byte in the opposite order */
+__attribute__((target("pclmul,sse4.1,ssse3"))) static inline BgCrc bg_crc_next(const void* d, bool back) {
+  typedef char B __attribute__((vector_size(16)));
+  BgCrc x; memcpy(&x, d, 16);
+  if (!back) return x;
+  const BgCrc low = { 0x0f0f0f0f0f0f0f0fll, 0x0f0f0f0f0f0f0f0fll };
+  const B turn = { 0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15 };
+  return (BgCrc)__builtin_ia32_pshufb128(turn, (B)(x & low)) << 4 | (BgCrc)__builtin_ia32_pshufb128(turn, (B)(x >> 4 & low));
+}
+__attribute__((target("pclmul,sse4.1,ssse3"))) static inline BgCrc bg_crc_over(BgCrc x, BgCrc k, BgCrc next) {
   return (BgCrc)__builtin_ia32_pclmulqdq128(x, k, 0x00) ^ (BgCrc)__builtin_ia32_pclmulqdq128(x, k, 0x11) ^ next;
 }
-__attribute__((target("pclmul,sse4.1,ssse3"), noinline)) static CY_UNUSED i64 bg_crc_fold(u32 c, const u8* d, i64 n, const u64* k, u8* rest) {
-  BgCrc p[4]; memcpy(p, d, 64);
+__attribute__((target("pclmul,sse4.1,ssse3"), noinline)) static CY_UNUSED i64 bg_crc_fold(u32 c, const u8* d, i64 n, const u64* k, u8* rest, bool back) {
+  BgCrc p[4];
+  for (int j = 0; j < 4; j++) p[j] = bg_crc_next(d + 16 * j, back);
   p[0] ^= (BgCrc){ (long long)c, 0 };
   const BgCrc far = { (long long)k[0], (long long)k[1] }, near = { (long long)k[2], (long long)k[3] };
   i64 i = 64;
-  for (; n - i >= 64; i += 64) for (int j = 0; j < 4; j++) p[j] = bg_crc_over(p[j], far, d + i + 16 * j);
-  for (int j = 1; j < 4; j++) p[0] = bg_crc_over(p[0], near, (const u8*)&p[j]);
-  for (; n - i >= 16; i += 16) p[0] = bg_crc_over(p[0], near, d + i);
+  for (; n - i >= 64; i += 64) for (int j = 0; j < 4; j++) p[j] = bg_crc_over(p[j], far, bg_crc_next(d + i + 16 * j, back));
+  for (int j = 1; j < 4; j++) p[0] = bg_crc_over(p[0], near, p[j]);
+  for (; n - i >= 16; i += 16) p[0] = bg_crc_over(p[0], near, bg_crc_next(d + i, back));
   memcpy(rest, p, 16);
   return i;
 }
 #endif
-static CY_UNUSED __attribute__((noinline)) u32 bg_crc(u32 c, const u8* d, i64 n, const u32* t, const u64* k) {
+/* The lowest w bits in the opposite order */
+CY_INLINE u32 bg_turn(u32 x, int w) {
+  x = (x & 0x55555555) << 1 | (x >> 1 & 0x55555555); x = (x & 0x33333333) << 2 | (x >> 2 & 0x33333333); x = (x & 0x0f0f0f0f) << 4 | (x >> 4 & 0x0f0f0f0f);
+  return __builtin_bswap32(x) >> (32 - w);
+}
+/* back: a CRC with the highest bit first. In the opposite order of all bits, those of c (bg_turn) and those of each byte, it is one with the lowest bit first. */
+static CY_UNUSED __attribute__((noinline)) u32 bg_crc(u32 c, const u8* d, i64 n, const u32* t, const u64* k, bool back) {
   i64 i = 0;
 #if defined(__x86_64__)
   if (n >= 64 && cy_special & CY_HAS_CLMUL) {
     u8 rest[16];
-    i = bg_crc_fold(c, d, n, k, rest);
+    i = bg_crc_fold(c, d, n, k, rest, back);
     c = 0;
     for (int j = 0; j < 16; j++) c = c >> 8 ^ t[(c ^ rest[j]) & 255];
   }
 #endif
-  for (; i < n; i++) c = c >> 8 ^ t[(c ^ d[i]) & 255];
+  for (; i < n; i++) c = c >> 8 ^ t[(c ^ (back ? bg_turn(d[i], 8) : d[i])) & 255];
   return c;
 }
 /* The sum of from % u, (from + step) % u, (from + 2 * step) % u, ... for n numbers (remainders.rs), as Python's % for a divisor > 0: n a multiple of 64 and at

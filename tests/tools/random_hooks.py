@@ -2,7 +2,7 @@
 
 The compiler finds out what a program never does (this list never gets longer here, this field always has the same list, nobody else knows this list) and leaves tests and copies away. Each such
 fact ends where code of the program runs in the middle of a statement: a generator beside a list in zip(), an __eq__ in `in`, a __repr__ in print(), an index with `:=`, the second argument
-of enumerate(). These programs put such code everywhere. A program has few kinds of changes, so that most facts hold and one of them is wrong. Python says what is right; a run with collections
+of enumerate(). These programs put such code everywhere. In many of them some objects belong to a subclass that has special methods of its own, while the lists and variables name the base class. A program has few kinds of changes, so that most facts hold and one of them is wrong. Python says what is right; a run with collections
 all the time shows memory that was given back too early. --shrink makes a program that differs as short as it can. `--shrink FILE` does it for one program."""
 import concurrent.futures as cf, os, random, re, subprocess, sys, tempfile
 from pathlib import Path
@@ -43,7 +43,7 @@ class Writer:
         every = [c for f in self.fields for c in FIELDS[f][2]]
         self.plan = r.sample(every, min(len(every), r.choice([1, 1, 2, 2, 3, 5])))
         self.direct = r.choice([0, 0, .1, .3])      # how often a statement itself stores something in the object
-        self.big = r.random() < .3; self.late = r.random() < .12 and len(self.fields) > 3; self.serial = 0
+        self.twins = r.random() < .45; self.big = r.random() < .3; self.late = r.random() < .12 and len(self.fields) > 3; self.serial = 0
     def has(self, *names): return [n for n in names if n in self.fields]
     def name(self, p):
         self.serial += 1; return f"{p}{self.serial}"
@@ -204,6 +204,11 @@ class Writer:
         out += ["class Cell:", "    def __init__(self, v: int) -> None:", "        self.v: int = v", "    def __eq__(self, o: object) -> bool:", f"        {act('eq', 1)}", "        return isinstance(o, Cell) and self.v == o.v",
                 "    def __lt__(self, o: 'Cell') -> bool:", f"        {act('lt', 2)}", "        return self.v < o.v", "    def __repr__(self) -> str:", f"        {act('repr', 3)}", "        return f'c{self.v}'",
                 "    def __add__(self, o: 'Cell') -> 'Cell':", f"        {act('add', 4)}", "        return Cell((self.v + o.v) % 100)", "    def __bool__(self) -> bool:", f"        {act('bool', 5)}", "        return self.v % 3 != 0"]
+        if self.twins:
+            own = {"eq": ["    def __eq__(self, o: object) -> bool:", f"        {act('eq', 21)}", "        return isinstance(o, Cell) and self.v % 3 == o.v % 3"], "lt": ["    def __lt__(self, o: 'Cell') -> bool:", f"        {act('lt', 22)}", "        return self.v > o.v"],
+                   "repr": ["    def __repr__(self) -> str:", f"        {act('repr', 23)}", "        return f't{self.v}'"], "str": ["    def __str__(self) -> str:", f"        {act('repr', 24)}", "        return f'<{self.v}>'"],
+                   "add": ["    def __add__(self, o: 'Cell') -> 'Cell':", f"        {act('add', 25)}", "        return Cell((self.v + o.v * 2) % 100)"], "bool": ["    def __bool__(self) -> bool:", f"        {act('bool', 26)}", "        return self.v % 2 == 0"]}
+            out += ["class Twin(Cell):"] + [z for h in r.sample(list(own), r.randint(1, 4)) for z in own[h]]
         if self.has("nums"): out += ["class Bag:", "    def __init__(self, o: 'World') -> None:", "        self.o = o", "    def __len__(self) -> int:", f"        {act('len', 6)}", "        return len(self.o.nums)", "    def __getitem__(self, k: int) -> int:", f"        {act('item', 7)}", "        return self.o.nums[k]",
                 "    def __contains__(self, k: int) -> bool:", f"        {act('has', 8)}", "        return k in self.o.nums", "    def __iter__(self) -> Iterator[int]:", "        for z in self.o.nums:", f"            {act('gen', 10)}", "            yield z"]
         late = self.late and not any("Cell" in FIELDS[f][0] for f in self.fields[:1])
@@ -226,7 +231,9 @@ def program(seed, cases=None):
     g = Writer(seed); functions, methods, runs = [], [], []
     for k in range(cases or g.r.choice([1, 2, 3, 4])):
         method, text, run = g.case(k); (methods if method else functions).append(text); runs += run
-    return "\n".join(["from typing import Iterator"] + g.world(methods) + [z for f in functions for z in f] + runs) + "\n"
+    lines = g.world(methods) + [z for f in functions for z in f] + runs
+    if g.twins: lines = [z if z.endswith("c = Cell(7)") else re.sub(r"(?<![\w'])Cell\(", lambda m: "Twin(" if g.r.random() < .35 else m[0], z) for z in lines]
+    return "\n".join(["from typing import Iterator"] + lines) + "\n"
 
 class Judge:
     "runs a program in CPython and here, and says what differs"

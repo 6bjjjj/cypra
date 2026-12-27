@@ -363,7 +363,7 @@ pub const LOOKS: &[&str] = &[
     "file.close", "task.done", "chan.close", "chan.len", "chan.new", "dict.del", "dict.clear", "dict.copy",
     "set.add", "set.remove", "set.discard", "set.pop", "set.clear", "set.copy", "set.union", "set.intersection", "set.difference",
     "set.symmetric_difference", "set.issubset", "set.issuperset", "set.isdisjoint", "set.update",
-    "flush", "global.set", "same.type", "same.object", "local.mark", "name.del", "field.has", "field.del", "bytes.decode_lossy", "iter.suspended", "iter.finish",
+    "flush", "global.set", "same.type", "type.below", "hash.id", "same.object", "local.mark", "name.del", "field.has", "field.del", "bytes.decode_lossy", "iter.suspended", "iter.finish", "iter.pass", "iter.begin",
 ];
 /// Operations that change the number of elements, or move them to another place
 pub const RESIZES: &[&str] = &[
@@ -1815,6 +1815,11 @@ impl Gen<'_> {
                 None
             }
             "par.collect" => a[0],
+            "deep.copy" => {
+                self.lose(a[0]);
+                self.lose_parts(t0);
+                list.then_some(LOST)
+            }
             "gpu.list" => Some(LOST),
             _ => {
                 // an operation that this analysis has never heard of

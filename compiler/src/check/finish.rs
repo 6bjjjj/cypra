@@ -34,7 +34,7 @@ impl Checker {
             self.class_inst(t)?;
         }
         self.settle_late_fields();
-        let (mut done, mut open) = (0, vec![]);
+        let (mut done, mut open, mut closed) = (0, vec![], false);
         loop {
             while done < self.needs.len() {
                 let (n, t, sp, inst) = self.needs[done];
@@ -51,7 +51,7 @@ impl Checker {
             if self.offer_again()? {
                 continue;
             }
-            if !self.settle_open_classes(&open)? {
+            if !self.settle_open_classes(&open)? && (std::mem::replace(&mut closed, true) || !self.close_generators()?) {
                 break;
             }
             self.needs.append(&mut open);
@@ -241,13 +241,15 @@ impl Checker {
         if self.dunders.contains_key(&(t, name)) {
             return Ok(true);
         }
-        let Some(m) = self.find_method(t, name)? else { return Ok(false) };
+        // the version of the object that is asked, where subclasses have their own
+        let hidden = self.hidden_dunder(t, name)?;
+        let Some(m) = self.find_method(t, hidden.as_deref().unwrap_or(name))? else { return Ok(false) };
         if m.def.body.is_none() {
             return Ok(false);
         }
-        let i = self.instantiate(None, &m.def, m.module, Some(m.owner), None, params, HashMap::new(), sp)?;
+        let i = if hidden.is_some() { self.version(&m, params, sp)? } else { self.instantiate(None, &m.def, m.module, Some(m.owner), None, params, HashMap::new(), sp)? };
         let r = self.insts[i as usize].ret;
-        if !self.t.unify(r, ret) {
+        if !self.insts[i as usize].raises && !self.t.unify(r, ret) {
             return err(m.def.span, format!("{name} must return {}", self.t.show(ret)));
         }
         self.dunders.insert((t, name), i);
@@ -270,6 +272,19 @@ impl Checker {
     fn provide(&mut self, n: Need, t: Ty, sp: Span) -> Res<()> {
         let t = self.t.resolve(t);
         if self.need_done.insert((n, t), ()).is_some() {
+            return Ok(());
+        }
+        if n == Need::Copy {
+            let memo = self.t.mk(TyK::Dict(STR, STR));
+            self.provide(Need::Hash, STR, sp)?;
+            for k in 0..self.class_insts.len() {
+                let u = self.class_insts[k].ty;
+                let own = self.adt(u).is_some_and(|(c, _)| !self.modules[self.classes[c as usize].module].is_std) && self.kind_of(u) == Some(ClassKind::Class);
+                if own {
+                    let r = self.t.var(sp, "copy");
+                    self.dunder(u, "__deepcopy__", vec![memo], r, sp)?;
+                }
+            }
             return Ok(());
         }
         if matches!(n, Need::ToPy | Need::FromPy) {
@@ -309,11 +324,20 @@ impl Checker {
                 if n == Need::Hash {
                     return Err(Error::new(sp, format!("{} cannot be a dict key or set element: it can change", self.t.show(t))).hint("use a tuple, or join it into a str"));
                 }
+                if n == Need::Less {
+                    self.provide(Need::Eq, x, sp)?; // the first elements that are not equal decide
+                }
                 self.provide(n, x, sp)
             }
             TyK::Opt(x) => {
                 if n == Need::Less {
                     return Err(Error::new(sp, format!("{} values cannot be ordered: they may be None", self.t.show(t))));
+                }
+                // None == x asks x
+                if n == Need::Eq && self.asks_about_none(x) {
+                    let m = self.find_method(x, "$none")?.expect("every class has one");
+                    let i = self.instantiate(None, &m.def, m.module, Some(m.owner), None, vec![], HashMap::new(), sp)?;
+                    self.dunders.insert((self.t.resolve(x), "$none"), i);
                 }
                 self.provide(n, x, sp)
             }
@@ -411,7 +435,7 @@ impl Checker {
                             }
                         }
                     }
-                    Need::ToPy | Need::FromPy => unreachable!(),
+                    Need::ToPy | Need::FromPy | Need::Copy => unreachable!(),
                     Need::Less => {
                         if !self.dunder(t, "__lt__", vec![t], BOOL, sp)? {
                             return Err(Error::new(sp, format!("{} values cannot be ordered", self.t.show(t))).hint("define __lt__(self, other) -> bool, or pass key="));
@@ -498,7 +522,7 @@ impl Checker {
     }
 
     /// Functions the program can reach from its modules and tests.
-    fn reachable(&self) -> HashSet<InstId> {
+    pub fn reachable(&self) -> HashSet<InstId> {
         let mut todo: Vec<InstId> = self.inits.iter().copied().chain(self.tests.iter().map(|t| t.1)).chain(self.spawned.iter().map(|s| s.0)).collect();
         todo.extend(self.dunders.iter().filter(|((t, _), _)| self.t.open_var(*t).is_none()).map(|(_, i)| *i));
         let mut seen = HashSet::new();

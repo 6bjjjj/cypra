@@ -4,7 +4,7 @@ use crate::ast::{BinOp, CmpOp};
 
 pub const MUTATORS: &[&str] = &[
     "name.del", "print", "eprint", "flush", "iter.throw", "iter.finish", "input", "raise", "open", "next", "next.opt", "never", "unpack.check", "par.store", "par.collect",
-    "list.append", "list.put", "str.pieces", "list.insert", "list.clear", "list.reverse", "list.reserve", "list.pop", "list.pop_at", "list.remove", "list.extend", "list.sort",
+    "deep.copy", "list.append", "list.put", "str.pieces", "list.insert", "list.clear", "list.reverse", "list.reserve", "list.pop", "list.pop_at", "list.remove", "list.extend", "list.sort",
     "list.sort_by", "list.set_slice", "list.del", "list.del_slice", "dict.del", "dict.pop", "dict.pop_or", "dict.pop_opt", "dict.popitem", "dict.popfirst", "dict.move", "dict.setdefault",
     "dict.update", "dict.clear", "set.add", "set.remove", "set.discard", "set.pop", "set.clear", "set.update", "file.read", "file.readline",
     "file.readlines", "file.write", "file.read_bytes", "file.write_bytes", "file.flush", "file.close", "task.join", "chan.send", "chan.recv", "chan.try", "chan.len", "chan.close",
@@ -210,6 +210,12 @@ impl Gen<'_> {
         }
         let r = f(self, &names);
         format!("({{ {pre}{r}; }})")
+    }
+    /// Evaluates `x` now, for a use further down
+    fn first(&mut self, o: &mut String, ct: &str, x: String) -> String {
+        let t = self.tmp();
+        write!(o, "{ct} {t} = {x}; ").unwrap();
+        t
     }
     pub fn seq_all(&mut self, v: &[TE], f: impl FnOnce(&mut Self, &[String]) -> String) -> String {
         let r: Vec<&TE> = v.iter().collect();
@@ -476,8 +482,11 @@ impl Gen<'_> {
                 if *check {
                     let (t, loc) = (self.tmp(), self.loc(e.sp));
                     let test = self.inst_test(&format!("((CyObj*){t})->tid"), e.ty);
-                    let show = self.c.t.show(e.ty);
-                    return format!("({{ {ct} {t} = ({ct}){v}; if (CY_UNLIKELY(!({test}))) cy_raise(CY_E_TYPE, {loc}, \"object is not a %s any more\", {}); {t}; }})", c_str(&show));
+                    let fail = match self.c.casts.get(&e.sp).cloned() {
+                        Some(n) => format!("cy_fail_attr({}, {}, {loc})", self.class_name(x.ty, &t), c_str(&n)),
+                        None => format!("cy_raise(CY_E_TYPE, {loc}, \"object is not a %s any more\", {})", c_str(&self.c.t.show(e.ty))),
+                    };
+                    return format!("({{ {ct} {t} = ({ct}){v}; if (CY_UNLIKELY(!({test}))) {fail}; {t}; }})");
                 }
                 format!("(({ct}){v})")
             }
@@ -583,10 +592,17 @@ impl Gen<'_> {
                 let (n, t) = (self.tname(e.ty), self.tmp());
                 self.cty(e.ty);
                 let mut b = format!("({{ {n}* {t} = {n}_new({}); ", v.len());
+                // a __hash__ or __eq__ of the program runs when all elements are there
+                let late = v.len() > 1 && self.user_code(e.ty);
+                let mut all = vec![];
                 for x in v {
-                    let x = self.ex(x);
-                    write!(b, "{n}_add({t}, {x}); ").unwrap();
+                    let (y, ct) = (self.ex(x), self.cty(x.ty));
+                    all.push(if late { self.first(&mut b, &ct, y) } else { y });
+                    if !late {
+                        write!(b, "{n}_add({t}, {}); ", all.pop().unwrap()).unwrap();
+                    }
                 }
+                all.iter().for_each(|x| write!(b, "{n}_add({t}, {x}); ").unwrap());
                 b + &format!("{t}; }})")
             }
             TX::Dict(v) => {
@@ -599,10 +615,18 @@ impl Gen<'_> {
                     let (kt, vt) = (self.cty(kt), self.cty(vt));
                     writeln!(self.helpers, "static __attribute__((noinline)) void {set}({n}* d, {kt} k, {vt} v) {{ {n}_set(d, k, v); }}").unwrap();
                 }
+                let late = v.len() > 1 && matches!(self.k(e.ty), TyK::Dict(k, _) if self.user_code(k));
+                let mut all = vec![];
                 for (k, x) in v {
+                    if late {
+                        let (y, z, kt, vt) = (self.ex(k), self.ex(x), self.cty(k.ty), self.cty(x.ty));
+                        all.push((self.first(&mut b, &kt, y), self.first(&mut b, &vt, z)));
+                        continue;
+                    }
                     let s = self.seq(&[k, x], |_, x| format!("{set}({t}, {}, {})", x[0], x[1]));
                     write!(b, "{s}; ").unwrap();
                 }
+                all.iter().for_each(|(k, x)| write!(b, "{set}({t}, {k}, {x}); ").unwrap());
                 b + &format!("{t}; }})")
             }
             TX::Block(s, r) => {
@@ -815,6 +839,8 @@ impl Gen<'_> {
             if self.is_lvalue(me) && (!self.was_class(me.ty) || (self.still(me) && !assigns)) {
                 let rest: Vec<&TE> = v[1..].iter().collect();
                 let heavy = rest.iter().any(|e| self.eff(e) == 2);
+                // C evaluates arguments in any order, see `seq`
+                let raising = rest.iter().filter(|e| self.may_raise(e)).count();
                 let args: Vec<String> = rest.iter().map(|e| self.ex(e)).collect();
                 // the element that it belongs to: rows[i] for rows[i].pos.move()
                 let mut root = me;
@@ -858,7 +884,7 @@ impl Gen<'_> {
                 let p = self.place(me);
                 // the index is tested before the arguments are computed
                 let inside = if let TX::Index(_, i) = &root.k { self.nest_has(i) || self.is_sure(root) } else { !self.may_raise(me) };
-                if !heavy && (inside || !rest.iter().any(|e| self.may_raise(e))) {
+                if !heavy && raising <= inside as usize {
                     let a: String = args.iter().map(|x| format!(", {x}")).collect();
                     return format!("{f}(&{p}{a})");
                 }
@@ -1022,7 +1048,8 @@ impl Gen<'_> {
                     let rt = self.ret_type(ret);
                     let pl: Vec<String> = ps.iter().map(|p| self.cty(*p)).collect();
                     let line = format!("extern {rt} {}({});\n", def.name, if pl.is_empty() { "void".into() } else { pl.join(", ") });
-                    if !self.protos.contains(&line) {
+                    // the C compiler knows its own functions; Clang refuses to be told about them
+                    if !def.name.starts_with("__builtin_") && !self.protos.contains(&line) {
                         self.protos.push_str(&line);
                     }
                 }
@@ -1164,8 +1191,8 @@ impl Gen<'_> {
                 CmpOp::Ne => format!("(!{})", g.eq_text(ta, &x[0], &x[1])),
                 CmpOp::Lt => g.less_text(ta, &x[0], &x[1]),
                 CmpOp::Gt => g.less_text(ta, &x[1], &x[0]),
-                CmpOp::Le => format!("(!{})", g.less_text(ta, &x[1], &x[0])),
-                _ => format!("(!{})", g.less_text(ta, &x[0], &x[1])),
+                CmpOp::Le => g.most_text(ta, &x[0], &x[1]),
+                _ => g.most_text(ta, &x[1], &x[0]),
             }
         })
     }

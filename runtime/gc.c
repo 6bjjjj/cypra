@@ -600,7 +600,8 @@ typedef u64 __attribute__((may_alias)) StackWord;
 static __attribute__((noinline, no_sanitize_address)) void mark_conservative(CyHeap* h, const char* lo, const char* hi) {
   Marker m = marker_open(h);
   for (lo = (const char*)((uintptr_t)lo & ~(uintptr_t)7); lo + 8 <= hi; lo += 8) {
-    const u64 w = *(const volatile StackWord*)lo;
+    /* other threads may be writing their part of a sum there (parallel loops), so it is read in one piece */
+    const u64 w = __atomic_load_n((const StackWord*)lo, __ATOMIC_RELAXED);
     Slot s;
     if (locate_in(&m.map, w, &s) && type_of(&h->blocks[s.block], at(h, s.off))) mark_slot(&m, &s);
   }
@@ -609,7 +610,7 @@ static __attribute__((noinline, no_sanitize_address)) void mark_conservative(CyH
 
 /* Starts at the frame of this function: on aarch64 the registers that collect() saved lie below its local variables.
    `regs` holds the others and is part of the range. noipa: nobody may conclude that the stack is not read here. */
-static __attribute__((noipa)) void mark_stack(CyHeap* h, const CyJmp* regs) {
+static CY_NOIPA void mark_stack(CyHeap* h, const CyJmp* regs) {
   /* From here on, not from `regs` on, cy_sweep_stack() has to clear: a word between the two would be read by each collection and never go away. */
   cy_th.low = __builtin_frame_address(0);
   cy_th.low_fiber = cy_th.fiber;

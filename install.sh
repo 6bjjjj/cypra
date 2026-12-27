@@ -90,13 +90,22 @@ remove_from_path() {
 
 # ------------------------------------------------------------------ GCC
 
-find_gcc() { # prints the first line of its version
+find_gcc() { # prints the first line of its version; without GCC, that of a Clang that can take its place
   if [ -n "${CYPRA_CC:-}" ]; then say "CYPRA_CC = $CYPRA_CC"; return 0; fi
-  have gcc || return 1
-  case $(gcc -dumpmachine 2> /dev/null) in x86_64*) ;; *) return 1 ;; esac
-  version=$(gcc --version 2> /dev/null | head -n 1)
-  case $version in *clang*) return 1 ;; esac
-  say "$version"
+  for c in gcc clang; do
+    have $c || continue
+    case $($c -dumpmachine 2> /dev/null) in x86_64*) ;; *) continue ;; esac
+    version=$($c --version 2> /dev/null | head -n 1)
+    case $version in
+      *clang*)
+        number=$(say "$version" | sed 's/.*version \([0-9]*\).*/\1/')
+        case $number in '' | *[!0-9]*) continue ;; esac
+        [ "$number" -ge 16 ] || continue ;;
+    esac
+    say "$version"
+    return 0
+  done
+  return 1
 }
 
 gcc_command() { # how this system installs it
@@ -115,7 +124,7 @@ install_cypra() {
   case $(uname -m) in x86_64 | amd64) ;; *) fail "This computer has a $(uname -m) processor. Cypra runs on 64-bit Intel and AMD processors (x86-64) only." ;; esac
   say "Installing Cypra for you. No root rights are needed."
   say "  program  $dir/cypra"
-  say "  GCC      Cypra needs it to compile programs. If it is missing, you are asked."
+  say "  GCC      Cypra needs it, or Clang 16, to compile programs. If both are missing, you are asked."
   [ -n "$no_vscode" ] || say "  VS Code  gets the Cypra extension, if VS Code is there"
   say ""
   say "Downloading ..."
@@ -147,9 +156,9 @@ install_cypra() {
     fi
   fi
   if [ -n "$gcc" ]; then
-    say "  GCC: $gcc"
+    say "  C compiler: $gcc"
     say "Preparing the runtime and compiling a first program (once, up to a minute) ..."
-    "$dir/cypra" prepare < /dev/null > "$temp/log" 2>&1 || { cat "$temp/log" >&2; fail "Cypra is installed, but this GCC cannot build its runtime. It is tested with GCC 13."; }
+    "$dir/cypra" prepare < /dev/null > "$temp/log" 2>&1 || { cat "$temp/log" >&2; fail "Cypra is installed, but this C compiler cannot build its runtime. It is tested with GCC 13 and Clang 16."; }
     say 'print("Hello from Cypra", sum(i * i for i in range(10)))' > "$temp/hello.cyp"
     hello=$("$dir/cypra" run "$temp/hello.cyp" 2>&1 < /dev/null) || fail "Cypra is installed, but the first program failed: $hello"
     [ "$hello" = "Hello from Cypra 285" ] || fail "Cypra is installed, but the first program printed something else: $hello"

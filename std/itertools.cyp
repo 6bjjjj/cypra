@@ -210,8 +210,10 @@ def starmap(f, pairs):
 # ---------------------------------------------------------------- combining
 
 def product(a=_Missing(), b=_Missing(), c=_Missing(), d=_Missing(), *rest, repeat=_Missing()):
+    # What stands above __begin() runs at the call, as in Python: the inputs may change before the first element is asked for
     if isinstance(a, _Missing):
         all = [list(p) for p in rest]
+        __begin()
         if isinstance(repeat, _Missing):
             for p in _product(all): yield p
         else:
@@ -222,24 +224,33 @@ def product(a=_Missing(), b=_Missing(), c=_Missing(), d=_Missing(), *rest, repea
         elif isinstance(c, _Missing): pools = [list(a), list(b)]
         elif isinstance(d, _Missing): pools = [list(a), list(b), list(c)]
         else: pools = [list(a), list(b), list(c), list(d)]
+        __begin()
         for p in _product(pools * repeat): yield p
     elif isinstance(b, _Missing):
-        for x in a: yield (x,)
+        xs = list(a)
+        __begin()
+        for x in xs: yield (x,)
     elif isinstance(c, _Missing):
+        xs = list(a)
         ys = list(b)
-        for x in a:
+        __begin()
+        for x in xs:
             for y in ys: yield (x, y)
     elif isinstance(d, _Missing):
+        xs = list(a)
         ys = list(b)
         zs = list(c)
-        for x in a:
+        __begin()
+        for x in xs:
             for y in ys:
                 for z in zs: yield (x, y, z)
     else:
+        xs = list(a)
         ys = list(b)
         zs = list(c)
         ws = list(d)
-        for x in a:
+        __begin()
+        for x in xs:
             for y in ys:
                 for z in zs:
                     for w in ws: yield (x, y, z, w)
@@ -264,9 +275,10 @@ def _product[T](pools: list[list[T]]) -> Iterator[list[T]]:
 # r elements in every order (all of them without r), in lexicographic order of their positions
 def permutations(items, r: int? = None):
     pool = list(items)
+    if (r ?? 0) < 0: raise ValueError("r must be non-negative")
+    __begin()
     n = len(pool)
     k = r ?? n
-    if k < 0: raise ValueError("r must be non-negative")
     if k > n: return
     ids = list(range(n))
     left = [n - i for i in range(k)]
@@ -291,8 +303,9 @@ def permutations(items, r: int? = None):
 # r elements in their original order
 def combinations(items, r: int):
     pool = list(items)
-    n = len(pool)
     if r < 0: raise ValueError("r must be non-negative")
+    __begin()
+    n = len(pool)
     if r > n: return
     ids = list(range(r))
     cur = pool[:r]
@@ -310,8 +323,9 @@ def combinations(items, r: int):
 # The same, but an element may be taken again.
 def combinations_with_replacement(items, r: int):
     pool = list(items)
-    n = len(pool)
     if r < 0: raise ValueError("r must be non-negative")
+    __begin()
+    n = len(pool)
     if n == 0 and r > 0: return
     ids = [0] * r
     cur = [pool[0] for _ in range(r)]

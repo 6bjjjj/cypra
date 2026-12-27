@@ -10,6 +10,7 @@ pub const NAMES: &[&str] = &[
     "isinstance", "hash", "id", "next", "iter", "open", "exit", "quit", "type", "Channel", "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
     "u64", "bytes", "bytearray", "format", "callable", "$fmtint", "$fmtfloat", "$fmtchar", "$fmtarg", "__py_error", "$pyimport", "$slice", "__py_iter", "__py_next", "__memo", "__annotated", "__error", "__note", "__clone", "__gives_value", "__await", "__fields", "__data_eq", "__replace", "__asdict", "__astuple", "__iter_suspended", "__iter_throw", "__iter_finish", "static_error", "vars", "getattr", "setattr", "hasattr", "delattr", "issubclass",
     "__prefetch", "__itemsize", "__zero", "__gpu_list", "__gpu_glsl", "__gpu_fits", "__gpu_layout", "__json_read", "__json_part", "__json_new", "__json_put", "__quotient", "__unset_list", "__part", "__plain", "__data_hash", "__exit_code",
+    "__send", "__below", "__same", "__none", "__raw", "__of_class", "__over", "__own_copies", "__deep_copy", "__own_order", "__optional", "__begin",
 ];
 
 pub fn method_names(k: &TyK) -> &'static [&'static str] {
@@ -52,6 +53,54 @@ pub fn method_arity(k: &TyK, n: &str) -> usize {
     }
 }
 
+/// Is this a list that nobody else has? Only such a one may be changed, or go into a tuple, without a copy. The code of a template gives either a list that it has made
+/// itself, as `[f(x) for x in xs]`, or one of others, as max(rows).
+fn own_list(e: &TE) -> bool {
+    fn own<'a>(e: &'a TE, around: &mut Vec<&'a [TS]>) -> bool {
+        match &e.k {
+            TX::List(_) | TX::Slice(..) | TX::Op("list.copy" | "list.zeroed" | "list.unset" | "dict.keys" | "dict.values" | "dict.items" | "str.split" | "str.splitlines" | "str.encode" | "par.slots" | "par.collect", _) => true,
+            TX::Bin(BinOp::Add | BinOp::Mul, ..) => true,
+            TX::Cond(_, a, b) => own(a, around) && own(b, around),
+            TX::Block(b, r) => {
+                around.push(b);
+                let yes = match &r.k {
+                    TX::Local(l) => made_here(*l, around),
+                    _ => own(r, around),
+                };
+                around.pop();
+                yes
+            }
+            _ => false,
+        }
+    }
+    /// The variable gets nothing but new lists, and nobody takes the list out of it.
+    fn made_here(l: LocalId, around: &mut Vec<&[TS]>) -> bool {
+        let (mut sets, mut uses) = (vec![], 0i32);
+        let is = |e: &TE| matches!(e.k, TX::Local(x) if x == l);
+        for b in around.iter() {
+            let (seen, set) = (std::cell::Cell::new(0), std::cell::RefCell::new(vec![]));
+            crate::cgen::walk::deep(b, &mut |e| match &e.k {
+                TX::Local(x) if *x == l => seen.set(seen.get() + 1),
+                TX::Op(n, v) if (n.starts_with("list.") || n.starts_with("par.") || *n == "len") && v.first().is_some_and(is) => seen.set(seen.get() - 1),
+                TX::Index(x, _) if is(x) => seen.set(seen.get() - 1),
+                _ => {}
+            }, &mut |s| match &s.k {
+                SX::Set(p, v) if is(p) => {
+                    seen.set(seen.get() - 1);
+                    set.borrow_mut().push(v as *const TE);
+                }
+                SX::For(v, ..) => v.iter().flat_map(|s| &s.e).filter(|e| is(e)).for_each(|_| seen.set(seen.get() - 1)),
+                _ => {}
+            });
+            uses += seen.get();
+            sets.extend(set.into_inner());
+        }
+        // SAFETY: they point into `around`
+        uses == 0 && !sets.is_empty() && sets.into_iter().all(|v| own(unsafe { &*v }, around))
+    }
+    own(e, &mut vec![])
+}
+
 pub fn arg0<'a>(args: &'a [Arg], n: &str, sp: Span) -> Res<&'a Expr> {
     match args {
         [a] if a.star => Err(Error::new(a.value.span, format!("{n}() does not accept '*' unpacking"))),
@@ -59,6 +108,15 @@ pub fn arg0<'a>(args: &'a [Arg], n: &str, sp: Span) -> Res<&'a Expr> {
         [a] if a.name.is_none() && !a.star => Ok(&a.value),
         _ => err(sp, format!("{n}() takes exactly 1 argument ({} given)", args.len())),
     }
+}
+
+pub struct State {
+    names: HashMap<String, LocalId>,
+    flow: Flow,
+    path: Vec<(u32, u32)>,
+    open: Vec<(u32, u32)>,
+    loops: usize,
+    dead: bool,
 }
 
 impl Checker {
@@ -97,6 +155,49 @@ impl Checker {
         fx.leave_names(names);
         let ty = r.ty;
         Ok(te(TX::Block(out, bx(r)), ty, sp))
+    }
+
+    /// The state of a function, to check an expression again in another way
+    pub fn state(&self, fx: &Fx) -> State {
+        State { names: fx.names.clone(), flow: fx.flow.clone(), path: fx.path.clone(), open: fx.open.clone(), loops: fx.loops.len(), dead: fx.static_dead }
+    }
+    pub fn back_to(&self, fx: &mut Fx, p: State) {
+        (fx.names, fx.flow, fx.path, fx.open, fx.static_dead) = (p.names, p.flow, p.path, p.open, p.dead);
+        fx.loops.truncate(p.loops);
+    }
+
+    /// Values in the order in which Python evaluates them, before the call that gets them: what a later one may change goes into a variable first.
+    pub fn in_turn(&mut self, fx: &mut Fx, v: Vec<TE>, pre: &mut Vec<TS>) -> Res<Vec<TE>> {
+        v.into_iter().map(|x| if self.settled(fx, &x) || matches!(self.t.sh(x.ty), NEVER | UNIT) { Ok(x) } else { self.before(fx, x, pre) }).collect()
+    }
+    /// Can nobody notice when this argument is evaluated? Functions of the library have no effects.
+    fn calm(&self, fx: &Fx, e: &Expr) -> bool {
+        match &e.kind {
+            EK::Lambda(_) => true,
+            EK::Name(n) => match fx.names.get(n) {
+                Some(l) => matches!(fx.locals[*l as usize].store, Store::Plain | Store::Env(_)),
+                None => !matches!(self.lookup(fx.module, n), Some(Sym::Global(_))),
+            },
+            EK::Attr(b, _) => self.module_of(fx, b).is_some_and(|m| self.modules[m].is_std), // math.inf
+            EK::List(v) | EK::Tuple(v) => v.iter().all(|x| self.calm(fx, x)),
+            EK::Call(f, a) => {
+                let known = match &f.kind {
+                    EK::Name(n) if !fx.names.contains_key(n) => self.lookup(fx.module, n),
+                    EK::Attr(b, n) => self.module_of(fx, b).and_then(|m| self.lookup_member(m, n)),
+                    _ => None,
+                };
+                let library = match known {
+                    Some(Sym::Func(f)) => !self.in_program(f.span.file),
+                    Some(Sym::Class(c)) => self.modules[self.classes[c as usize].module].is_std,
+                    _ => false,
+                };
+                library && a.iter().all(|x| self.calm(fx, &x.value))
+            }
+            _ => copies::is_literal(e),
+        }
+    }
+    fn in_program(&self, file: u32) -> bool {
+        self.modules.iter().any(|m| m.file == file && !m.is_std)
     }
 
     /// Stores a value in a hidden variable and returns a name for it.
@@ -148,6 +249,9 @@ impl Checker {
         if super::typed::NAMES.contains(&n) {
             return self.json_builtin(fx, n, args, sp);
         }
+        if super::special::NAMES.contains(&n) {
+            return self.hidden_builtin(fx, n, args, sp);
+        }
         if matches!(n, "__fields" | "__data_eq" | "__data_hash") {
             return self.data_builtin(fx, n, args, sp);
         }
@@ -159,42 +263,66 @@ impl Checker {
         }
         Ok(match n {
             "print" | "eprint" if args.iter().any(|a| a.star || a.name.as_deref() == Some("file")) => {
-                // print(*xs): collect the texts first
+                // print(*xs): all arguments in the order of the call, then their texts
                 let mut src = "_l = [\"\"]\n_l.clear()\n".to_string();
                 let mut subs: Vec<(String, Expr)> = vec![];
-                let mut rest = vec![];
-                for (i, a) in args.iter().enumerate() {
-                    match &a.name {
-                        Some(_) => rest.push(a.clone()),
-                        None => {
-                            src += &if a.star { format!("for _x in a{i}: _l.append(str(_x))\n") } else { format!("_l.append(str(a{i}))\n") };
-                            subs.push((format!("a{i}"), a.value.clone()));
-                        }
-                    }
-                }
-                let sep = rest.iter().position(|a| a.name.as_deref() == Some("sep")).map(|i| rest.remove(i).value);
-                subs.push(("sep".into(), sep.unwrap_or(mk_expr(EK::Str(" ".into()), sp))));
-                let subs: Vec<(&str, Expr)> = subs.iter().map(|(n, e)| (n.as_str(), e.clone())).collect();
-                let text = self.template(fx, &(src + "sep.join(_l)"), &subs, None, sp)?;
+                let mut named: Vec<(&str, Expr)> = vec![];
                 let mut pre = vec![];
                 let names = fx.names.clone();
+                let alone = args.iter().filter(|a| a.name.is_none()).count() == 1 && args.iter().all(|a| a.star || copies::is_literal(&a.value));
+                for (i, a) in args.iter().enumerate() {
+                    let v = match a.name.as_deref() {
+                        Some("sep" | "end" | "file") if matches!(a.value.kind, EK::None) => continue,
+                        Some(k @ ("sep" | "end" | "file" | "flush")) => {
+                            let v = if copies::is_literal(&a.value) { a.value.clone() } else {
+                                let v = self.value(fx, &a.value, if matches!(k, "sep" | "end") { Some(STR) } else { None })?;
+                                self.bind(fx, v, &mut pre)?
+                            };
+                            named.push((k, v));
+                            continue;
+                        }
+                        Some(k) => return err(a.value.span, format!("print() has no parameter '{k}'")),
+                        None if a.star => self.shown_later(fx, &a.value, alone, args[i + 1..].iter().any(|x| super::stmts::has_call(&x.value)), &mut pre)?,
+                        None => self.once(fx, &a.value, true, &mut pre)?,
+                    };
+                    src += &if a.star { format!("for _x in a{i}: _l.append(str(_x))\n") } else { format!("_l.append(str(a{i}))\n") };
+                    subs.push((format!("a{i}"), v));
+                }
+                let mut take = |k: &str| named.iter().position(|x| x.0 == k).map(|i| named.remove(i).1);
+                let (sep, end, file, flush) = (take("sep"), take("end"), take("file"), take("flush"));
+                subs.push(("sep".into(), sep.unwrap_or(mk_expr(EK::Str(" ".into()), sp))));
+                let mut subs: Vec<(&str, Expr)> = subs.iter().map(|(n, e)| (n.as_str(), e.clone())).collect();
+                if let Some(f) = &file {
+                    let t = self.value(fx, f, None)?.ty;
+                    if self.adt(t).is_some_and(|(c, _)| !self.modules[self.classes[c as usize].module].is_std) {
+                        // an object of the program sees every part as a write() of its own, as in Python
+                        src += "_first = True\nfor _x in _l:\n    if not _first: file.write(sep)\n    file.write(_x)\n    _first = False\nfile.write(end)\n";
+                        subs.extend([("file", f.clone()), ("end", end.unwrap_or(mk_expr(EK::Str("\n".into()), sp)))]);
+                        if let Some(x) = flush {
+                            src += "if flush: file.flush()\n";
+                            subs.push(("flush", x));
+                        }
+                        let r = self.template(fx, &(src + "0"), &subs, None, sp)?;
+                        pre.push(TS { k: SX::Expr(r), sp });
+                        fx.leave_names(names);
+                        return Ok(self.wrap_pre(pre, te(TX::None, UNIT, sp)));
+                    }
+                }
+                let text = self.template(fx, &(src + "sep.join(_l)"), &subs, None, sp)?;
                 let text = self.bind(fx, text, &mut pre)?;
-                if let Some(i) = rest.iter().position(|a| a.name.as_deref() == Some("file")) {
+                if let Some(f) = file {
                     // print(..., file=f): f.write(text + end)
-                    let f = rest.remove(i).value;
-                    let end = rest.iter().find(|a| a.name.as_deref() == Some("end")).map(|a| a.value.clone()).unwrap_or(mk_expr(EK::Str("\n".into()), sp));
-                    let line = mk_expr(EK::Bin(BinOp::Add, Box::new(text), Box::new(end)), sp);
-                    let f = self.value(fx, &f, None)?;
-                    let f = self.bind(fx, f, &mut pre)?;
+                    let line = mk_expr(EK::Bin(BinOp::Add, Box::new(text), Box::new(end.unwrap_or(mk_expr(EK::Str("\n".into()), sp)))), sp);
                     self.stmt(fx, &Stmt { kind: SK::Expr(super::exprs::call_method(f.clone(), "write", vec![line])), span: sp }, &mut pre)?;
-                    if let Some(a) = rest.iter().find(|a| a.name.as_deref() == Some("flush")) {
+                    if let Some(x) = flush {
                         let now = Stmt { kind: SK::Expr(super::exprs::call_method(f, "flush", vec![])), span: sp };
-                        self.stmt(fx, &Stmt { kind: SK::If(a.value.clone(), vec![now], vec![]), span: sp }, &mut pre)?;
+                        self.stmt(fx, &Stmt { kind: SK::If(x, vec![now], vec![]), span: sp }, &mut pre)?;
                     }
                     fx.leave_names(names);
                     return Ok(self.wrap_pre(pre, te(TX::None, UNIT, sp)));
                 }
-                rest.insert(0, Arg { name: None, star: false, value: text });
+                let mut rest = vec![Arg { name: None, star: false, value: text }];
+                rest.extend([("end", end), ("flush", flush)].into_iter().filter_map(|(k, v)| Some(Arg { name: Some(k.into()), star: false, value: v? })));
                 let r = self.builtin_call(fx, n, &rest, want, sp)?;
                 fx.leave_names(names);
                 self.wrap_pre(pre, r)
@@ -203,18 +331,31 @@ impl Checker {
                 let mut items = vec![];
                 let mut flush = None;
                 let (mut sep, mut end) = (te(TX::Str(" ".into()), STR, sp), te(TX::Str("\n".into()), STR, sp));
+                let (mut pre, mut turned) = (vec![], false);
                 for a in args {
+                    if matches!(a.name.as_deref(), Some("sep" | "end" | "flush")) && !turned && !copies::is_literal(&a.value) {
+                        // sep=f(): behind the other arguments, and once
+                        items = self.in_turn(fx, items, &mut pre)?;
+                        turned = true;
+                    }
                     match a.name.as_deref() {
+                        Some("sep" | "end") if matches!(a.value.kind, EK::None) => {}
                         Some(k @ ("sep" | "end")) => {
                             let v = self.value(fx, &a.value, Some(STR))?;
                             let v = self.coerce(fx, v, STR, &format!("'{k}'"))?;
+                            let v = self.in_turn(fx, vec![v], &mut pre)?.pop().unwrap();
                             if k == "sep" { sep = v } else { end = v }
                         }
-                        Some("flush") => flush = Some(self.cond(fx, &a.value)?.0),
+                        Some("flush") => {
+                            let v = self.cond(fx, &a.value)?.0;
+                            flush = self.in_turn(fx, vec![v], &mut pre)?.pop();
+                        }
                         Some(k) => return err(a.value.span, format!("print() has no parameter '{k}'")),
                         None if a.star => return Err(Error::new(a.value.span, "print() does not accept '*' unpacking").hint("use \" \".join(str(x) for x in xs)")),
                         None => {
+                            let logic = self.logic_text(fx, &a.value, "!str")?;
                             let v = match &a.value.kind {
+                                _ if logic.is_some() => logic.unwrap(),
                                 EK::Cond(..) => self.value(fx, &super::exprs::text_of(&a.value, "!str"), None)?,
                                 _ => self.value(fx, &a.value, None)?,
                             };
@@ -226,7 +367,7 @@ impl Checker {
                 let mut a = vec![sep, end];
                 a.extend(items);
                 let shown = op(if n == "print" { "print" } else { "eprint" }, a, UNIT);
-                match flush {
+                let shown = match flush {
                     // standard error is not buffered
                     Some(f) if n == "print" && !matches!(f.k, TX::Bool(false)) => {
                         let now = TS { k: SX::Expr(op("flush", vec![], UNIT)), sp };
@@ -234,6 +375,10 @@ impl Checker {
                         te(TX::Block(vec![TS { k: SX::Expr(shown), sp }, after], bx(te(TX::None, UNIT, sp))), UNIT, sp)
                     }
                     _ => shown,
+                };
+                if pre.is_empty() { shown } else {
+                    pre.push(TS { k: SX::Expr(shown), sp });
+                    te(TX::Block(pre, bx(te(TX::None, UNIT, sp))), UNIT, sp)
                 }
             }
             "input" => {
@@ -265,7 +410,10 @@ impl Checker {
                 match self.t.k(v.ty).clone() {
                     TyK::Str | TyK::List(_) | TyK::Dict(..) | TyK::Set(_) => op("len", vec![v], INT),
                     TyK::Chan(_) => op("chan.len", vec![v], INT), // how many messages are waiting
-                    TyK::Tuple(t) => te(TX::Int(t.len() as i128), INT, sp),
+                    TyK::Tuple(t) => {
+                        let n = te(TX::Int(t.len() as i128), INT, sp);
+                        self.known_of(v, n)
+                    }
                     TyK::Py => self.py_op("py.len", vec![v], INT, sp),
                     TyK::Adt(..) if self.find_method(v.ty, "__len__")?.is_some() => {
                         let r = self.method_call(fx, v, "__len__", &[], None, sp)?;
@@ -341,7 +489,10 @@ impl Checker {
                         (vec![], mk_expr(EK::Comp { kind: CompKind::Gen, elt: Box::new(x.clone()), val: None, clauses: vec![CompFor { target: x, iter: call, ifs: vec![] }], parallel: false }, sp))
                     }
                 };
-                let r = self.value(fx, &gen, want)?;
+                self.iterator = true;
+                let r = self.value(fx, &gen, want);
+                self.iterator = false;
+                let r = r?;
                 fx.leave_names(names);
                 self.wrap_pre(pre, r)
             }
@@ -391,6 +542,16 @@ impl Checker {
                 let (pos, kw) = self.kwargs(args, &["start"], n)?;
                 let start = pos.get(1).copied().or(kw.get("start").copied()).cloned();
                 let Some(it) = pos.first() else { return err(sp, "sum() takes an iterable") };
+                if let Some(s) = start.as_ref().filter(|s| super::stmts::has_call(it) && !self.calm(fx, s)) {
+                    // the iterable first, then the start, and then its elements
+                    let (mut pre, names) = (vec![], fx.names.clone());
+                    let it = self.source_now(fx, it, &mut pre)?;
+                    let s = self.value(fx, s, None)?;
+                    let s = self.bind(fx, s, &mut pre)?;
+                    let r = self.builtin_call(fx, n, &[it, s].map(|value| Arg { name: None, star: false, value }), want, sp)?;
+                    fx.leave_names(names);
+                    return Ok(self.wrap_pre(pre, r));
+                }
                 // sum([f(x) for x in xs]) needs no list
                 let one_by_one = self.as_generator(fx, it);
                 let it = &one_by_one.as_ref().unwrap_or(it);
@@ -399,15 +560,12 @@ impl Checker {
                     _ => mk_expr(EK::Int(0), sp),
                 };
                 // floats: Neumaier's compensated sum (as Python 3.12), with Knuth's branch-free error term
-                let order = if super::stmts::has_call(&zero) { "_i = it\n_a = start\n" } else { "_a = start\n" };
-                let over = if super::stmts::has_call(&zero) { "_i" } else { "it" };
-                let src = format!("{order}_c = 0.0\nfor _x in {over}:\n    if isinstance(_x, float):\n        _t = _a + _x\n        _b = _t - _a\n        _c = _c + ((_a - (_t - _b)) + (_x - _b))\n        _a = _t\n    else: _a = _a + _x\nif isinstance(_a, float):\n    if _c - _c == 0.0: _a = _a + _c\n_a");
-                let before = (fx.names.clone(), fx.flow.clone(), fx.path.clone(), fx.open.clone(), fx.loops.len(), fx.static_dead);
+                // (adding 0.0 would make -0.0 positive)
+                let src = format!("_a = start\n_c = 0.0\nfor _x in it:\n    if isinstance(_x, float):\n        _t = _a + _x\n        _b = _t - _a\n        _c = _c + ((_a - (_t - _b)) + (_x - _b))\n        _a = _t\n    else: _a = _a + _x\nif isinstance(_a, float):\n    if _c != 0.0 and _c - _c == 0.0: _a = _a + _c\n_a");
+                let before = self.state(fx);
                 let r = self.template(fx, &src, &[("start", zero), ("it", (*it).clone())], None, sp);
                 if start.is_none() && r.as_ref().is_err_and(|e| e.msg.starts_with("expected int for '$t") && e.msg.contains("_a' but got ")) {
-                    let loops;
-                    (fx.names, fx.flow, fx.path, fx.open, loops, fx.static_dead) = before;
-                    fx.loops.truncate(loops);
+                    self.back_to(fx, before);
                     return self.sum_objects(fx, it, sp);
                 }
                 r.map_err(|e| if e.msg.ends_with("'+': int and str") { Error::new(sp, "sum() adds numbers, not strings").hint("use \"\".join(xs)") } else { e })?
@@ -449,6 +607,7 @@ impl Checker {
                 }
                 let v = self.value(fx, x, None)?;
                 let v = self.taken(fx, v, Use::Text("type NoneType doesn't define __round__ method".into()));
+                let v = self.bool_to_int(v);
                 if self.adt(v.ty).is_some() {
                     let a: Vec<Arg> = args[1..].iter().map(|a| Arg { name: None, ..a.clone() }).collect();
                     return self.method_call(fx, v, "__round__", &a, None, sp);
@@ -528,6 +687,8 @@ impl Checker {
                 };
                 op(o, vec![v], STR)
             }
+            // for generators of the library that prepare something at the call
+            "__begin" => return err(sp, "__begin() is a statement of generators of the standard library"),
             "ascii" => self.template(fx, "f(repr(x))", &[("f", name_expr("!_ascii", sp)), ("x", arg0(args, n, sp)?.clone())], None, sp)?,
             "repr" | "str" => {
                 // str(b, "utf-8", "replace") is b.decode("utf-8", "replace")
@@ -544,6 +705,9 @@ impl Checker {
                 let x = arg0(args, n, sp)?;
                 if matches!(x.kind, EK::Cond(..)) {
                     return self.expr(fx, &super::exprs::text_of(x, if n == "str" { "!str" } else { "!repr" }), want);
+                }
+                if let Some(v) = self.logic_text(fx, x, if n == "str" { "!str" } else { "!repr" })? {
+                    return Ok(v);
                 }
                 let v = self.value(fx, x, None)?;
                 if n == "str" {
@@ -696,7 +860,7 @@ impl Checker {
                     }
                     if matches!(self.t.k(v.ty), TyK::List(_)) {
                         let ty = v.ty;
-                        if matches!(v.k, TX::List(_) | TX::Block(..)) { v } else { op("list.copy", vec![v], ty) }
+                        if own_list(&v) { v } else { op("list.copy", vec![v], ty) }
                     } else {
                         self.to_list(fx, v, sp)?
                     }
@@ -761,8 +925,18 @@ impl Checker {
                     TyK::Opt(t) => (true, t),
                     _ => (false, v.ty),
                 };
+                if self.only_below(core, "__call__") {
+                    let name = "$has __call__";
+                    return if !opt { self.send(fx, v, name, vec![], sp) } else {
+                        self.with_temp(fx, v, |c, fx, v| {
+                            let some = te(TX::Not(bx(te(TX::IsNone(bx(v.clone())), BOOL, sp))), BOOL, sp);
+                            let r = c.send(fx, te(TX::Unwrap(bx(v), false), core, sp), name, vec![], sp)?;
+                            Ok(te(TX::And(bx(some), bx(r)), BOOL, sp))
+                        })
+                    };
+                }
                 let yes = matches!(self.t.k(core), TyK::Fn(..) | TyK::Item(_)) || (self.adt(core).is_some() && self.find_method(core, "__call__")?.is_some());
-                if yes && opt { te(TX::Not(bx(te(TX::IsNone(bx(v)), BOOL, sp))), BOOL, sp) } else { te(TX::Bool(yes), BOOL, sp) }
+                if yes && opt { te(TX::Not(bx(te(TX::IsNone(bx(v)), BOOL, sp))), BOOL, sp) } else { self.known_of(v, te(TX::Bool(yes), BOOL, sp)) }
             }
             "format" => {
                 let (v, spec) = match args {
@@ -780,6 +954,10 @@ impl Checker {
                 let v = self.value(fx, arg0(args, n, sp)?, None)?;
                 if self.t.sh(v.ty) == NEVER {
                     return Ok(v);
+                }
+                if let Some(name) = self.hidden_dunder(v.ty, "__hash__")? {
+                    let r = self.send(fx, v, &name, vec![], sp)?;
+                    return self.coerce(fx, r, INT, "the result of __hash__");
                 }
                 if self.adt(v.ty).is_some() && self.find_method(v.ty, "__hash__")?.is_some() {
                     let r = self.method_call(fx, v, "__hash__", &[], None, sp)?;
@@ -808,8 +986,9 @@ impl Checker {
                     if self.adt(r.ty).is_some() && self.find_method(r.ty, "__next__")?.is_some() { return self.drive(fx, r); }
                     r
                 } else { v };
-                let v = if matches!(self.t.k(v.ty), TyK::List(_)) { v } else { self.to_list(fx, v, sp)? };
-                let Some(Sym::Func(f)) = self.modules[self.prelude].names.get("_iter").cloned() else { panic!("prelude lacks _iter") };
+                let maker = match self.t.k(v.ty) { TyK::Dict(..) => "_iter_dict", TyK::Set(_) => "_iter_set", _ => "_iter" };
+                let v = if maker != "_iter" || matches!(self.t.k(v.ty), TyK::List(_)) { v } else { self.to_list(fx, v, sp)? };
+                let Some(Sym::Func(f)) = self.modules[self.prelude].names.get(maker).cloned() else { panic!("prelude lacks {maker}") };
                 self.call_def(fx, &f, self.prelude, None, calls::te_args(vec![v]), None, sp)?
             }
             "next" => {
@@ -817,14 +996,34 @@ impl Checker {
                     return err(sp, "next() takes an iterator and an optional default");
                 }
                 if let EK::Comp { kind: CompKind::Gen, .. } = args[0].value.kind {
-                    let it = args[0].value.clone();
-                    return match args.get(1) {
-                        Some(d) if matches!(d.value.kind, EK::None) => {
-                            self.template(fx, "_r = None\nfor _x in it:\n    _r = _x\n    break\n_r", &[("it", it)], None, sp)
+                    let mut it = args[0].value.clone();
+                    let (mut pre, names) = (vec![], fx.names.clone());
+                    let mut d = args.get(1).map(|d| d.value.clone());
+                    if let Some(x) = d.as_mut().filter(|x| !self.calm(fx, x)) {
+                        // the default is evaluated before the generator runs
+                        it = self.source_now(fx, &it, &mut pre)?;
+                        let v = self.value(fx, x, None)?;
+                        *x = self.bind(fx, v, &mut pre)?;
+                    }
+                    let mut subs = vec![("it", it)];
+                    let none = matches!(&d, Some(d) if matches!(d.kind, EK::None));
+                    let src = match d {
+                        Some(d) if matches!(d.kind, EK::None) => "_r = None\nfor _x in it:\n    _r = _x\n    break\n_r",
+                        Some(d) => {
+                            subs.push(("d", d));
+                            "_d = d\n_r = None\nfor _x in it:\n    _r = _x\n    break\nif _r is not None: _d = _r\n_d"
                         }
-                        Some(d) => self.template(fx, "_d = d\n_r = None\nfor _x in it:\n    _r = _x\n    break\nif _r is not None: _d = _r\n_d", &[("it", it), ("d", d.value.clone())], None, sp),
-                        None => self.template(fx, "_r = None\nfor _x in it:\n    _r = _x\n    break\nif _r is None: raise StopIteration(\"next() found nothing\")\n_r", &[("it", it)], None, sp),
+                        None => "_r = None\nfor _x in it:\n    _r = _x\n    break\nif _r is None: raise StopIteration(\"next() found nothing\")\n_r",
                     };
+                    // an element that may be None is no sign that there was none
+                    let flagged = match subs.len() {
+                        _ if none => src,
+                        1 => "_n = True\nfor _x in it:\n    _r = _x\n    _n = False\n    break\nif _n: raise StopIteration(\"next() found nothing\")\n_r",
+                        _ => "_d = d\nfor _x in it:\n    _d = _x\n    break\n_d",
+                    };
+                    let r = self.none_counts(fx, src, flagged, &["_x"], &subs, sp)?;
+                    fx.leave_names(names);
+                    return Ok(self.wrap_pre(pre, r));
                 }
                 let v = self.value(fx, &args[0].value, None)?;
                 if self.adt(v.ty).is_some() {
@@ -845,11 +1044,21 @@ impl Checker {
                 };
                 match args.get(1) {
                     None => op("next", vec![v], t),
+                    Some(d) if matches!(self.t.k(t), TyK::Opt(_)) && !matches!(d.value.kind, EK::None) => {
+                        // an element that is None is not the end
+                        let (mut pre, names) = (vec![], fx.names.clone());
+                        let it = self.bind(fx, v, &mut pre)?;
+                        let d = self.value(fx, &d.value, Some(t))?;
+                        let d = self.bind(fx, d, &mut pre)?;
+                        let r = self.template(fx, "_d = d\nfor _x in it:\n    _d = _x\n    break\n_d", &[("d", d), ("it", it)], None, sp)?;
+                        fx.leave_names(names);
+                        self.wrap_pre(pre, r)
+                    }
                     Some(d) => {
                         let o = self.t.opt(t);
                         let d = self.value(fx, &d.value, Some(t))?;
                         if self.wider_number(t, d.ty)? {
-                            return self.or_wider(fx, op("next.opt", vec![v], o), d, sp);
+                            return self.or_wider(fx, "next.opt", vec![v], o, d, sp);
                         }
                         if !classes::is_const(&d) && !matches!(d.k, TX::None | TX::Str(_) | TX::Bool(_)) {
                             // the default is evaluated before the iterator moves
@@ -961,6 +1170,28 @@ impl Checker {
                 let v = self.expr(fx, arg0(args, n, sp)?, None)?;
                 te(TX::Bool(!matches!(self.t.sh(v.ty), UNIT | NEVER)), BOOL, sp)
             }
+            // for copy.deepcopy(): has the program a class with a __deepcopy__, which may lie anywhere in what is copied?
+            "__own_copies" => {
+                let own = self.classes.iter().any(|c| !self.modules[c.module].is_std && c.def.kind == ClassKind::Class && c.def.methods.iter().any(|m| m.name == "__deepcopy__"));
+                te(TX::Bool(own), BOOL, sp)
+            }
+            "__deep_copy" => {
+                let v = self.value(fx, arg0(args, n, sp)?, None)?;
+                let ty = v.ty;
+                self.need(Need::Copy, ty, sp);
+                self.uses_threads = true; // the runtime copies as it does for a channel
+                op("deep.copy", vec![v], ty)
+            }
+            // for cached_property: may the value written here be None? It is only looked at, not made.
+            "__optional" => {
+                let v = self.expr(fx, arg0(args, n, sp)?, None)?;
+                te(TX::Bool(matches!(self.t.k(v.ty), TyK::Opt(_))), BOOL, sp)
+            }
+            // for heapq: can comparing values of this type run code of the program?
+            "__own_order" => {
+                let v = self.value(fx, arg0(args, n, sp)?, None)?;
+                te(TX::Bool(self.compared_by_program(v.ty)), BOOL, sp)
+            }
             // see stops.rs
             "__plain" => self.value(fx, arg0(args, n, sp)?, want)?,
             "__part" => {
@@ -1016,11 +1247,33 @@ impl Checker {
                         }
                         let v = self.value(fx, &args[0].value, None)?;
                         let has = self.has_attribute(fx, &v, &name)?;
+                        // only classes below the type of the variable have it: the object knows
+                        if !has && self.name_below(v.ty, &name) && !self.exact(fx) {
+                            let (kind, d) = match args.get(2) {
+                                _ if n == "hasattr" => ("has", vec![]),
+                                Some(d) => ("or", vec![self.value(fx, &d.value, want)?]),
+                                None => ("get", vec![]),
+                            };
+                            return self.send(fx, v, &format!("${kind} {name}"), d, sp);
+                        }
                         if n == "hasattr" {
-                            return Ok(te(TX::Bool(has), BOOL, sp));
+                            return Ok(self.known_of(v, te(TX::Bool(has), BOOL, sp)));
                         }
                         match args.get(2) {
-                            Some(d) if !has => self.value(fx, &d.value, want)?,
+                            Some(d) if !has => {
+                                let d = self.value(fx, &d.value, want)?;
+                                self.known_of(v, d)
+                            }
+                            // the default is evaluated although nobody needs it
+                            Some(d) if super::stmts::has_call(&d.value) => {
+                                let (mut pre, names) = (vec![], fx.names.clone());
+                                let me = self.bind(fx, v, &mut pre)?;
+                                let d = self.value(fx, &d.value, None)?;
+                                pre.push(TS { k: SX::Expr(d), sp });
+                                let r = self.expr(fx, &mk_expr(EK::Attr(Box::new(me), name), sp), want)?;
+                                fx.leave_names(names);
+                                self.wrap_pre(pre, r)
+                            }
                             _ => self.expr(fx, &target, want)?,
                         }
                     }
@@ -1041,6 +1294,7 @@ impl Checker {
             }
             "__iter_suspended" | "__iter_finish" | "__iter_throw" => {
                 self.throws_into = true;
+                self.throws_any |= n == "__iter_throw" && !matches!(self.insts[fx.inst as usize].def.name.as_str(), "_iter_close" | "_iter_drop");
                 let v = self.value(fx, &args[0].value, None)?;
                 let TyK::Iter(t) = *self.t.k(v.ty) else { return Err(self.not_supported(&v, "be closed")) };
                 match n {
@@ -1091,7 +1345,9 @@ impl Checker {
                     return Ok(self.wrap_pre(pre, r));
                 }
                 let items = fields.iter().map(|n| (mk_expr(EK::Str(n.clone()), sp), mk_expr(EK::Attr(Box::new(me.clone()), n.clone()), sp))).collect();
-                let r = self.expr(fx, &mk_expr(EK::Dict(items), sp), None)?;
+                // (a class without fields: an empty dict, which has no element that tells its type)
+                let want = if types.is_empty() { Some(self.t.mk(TyK::Dict(STR, INT))) } else { None };
+                let r = self.expr(fx, &mk_expr(EK::Dict(items), sp), want)?;
                 self.wrap_pre(pre, r)
             }
             // the attribute `code` of a SystemExit is an int, a text or None: a json.Value
@@ -1300,19 +1556,24 @@ impl Checker {
         self.bind(fx, v, pre)
     }
 
-    /// Same for `key=`: `key=d.get` stands for the value stored under the key, which must exist.
-    fn key_arg(&mut self, fx: &mut Fx, f: &Expr, pre: &mut Vec<TS>) -> Res<Expr> {
+    /// Same for `key=`. `key=d.get` gives None for a missing key, which has no order: with `sure` it is a TypeError at once, otherwise the caller finds out.
+    fn key_arg(&mut self, fx: &mut Fx, f: &Expr, sure: bool, pre: &mut Vec<TS>) -> Res<Expr> {
         if let EK::Attr(b, m) = &f.kind {
             if m == "get" && self.module_of(fx, b).is_none() && self.class_of(fx, b).is_none() && !self.builtin_type_name(fx, b) {
                 let v = self.value(fx, b, None)?;
-                if matches!(self.t.k(v.ty), TyK::Dict(..)) {
-                    let d = self.bind(fx, v, pre)?;
-                    let sp = f.span;
-                    let k = name_expr("$k", sp);
-                    let body = mk_expr(EK::Index(Box::new(d), Box::new(k)), sp);
+                if let TyK::Dict(_, x) = *self.t.k(v.ty) {
+                    let (d, sp) = (self.bind(fx, v, pre)?, f.span);
+                    let mut body = vec![Stmt { kind: SK::Return(Some(super::exprs::call_method(d.clone(), "get", vec![name_expr("$k", sp)]))), span: sp }];
+                    if sure && !matches!(self.t.k(x), TyK::Opt(_)) {
+                        let src = format!("_e = d._entry(k)\nif _e < 0: raise TypeError(\"'<' not supported between instances of 'NoneType' and '{}'\")", self.python_name(x));
+                        body = crate::parser::parse_file(0, &src).expect("fixed text");
+                        let map = HashMap::from([("k".to_string(), name_expr("$k", sp)), ("d".to_string(), d.clone())]);
+                        syntax::rewrite_stmts(&mut body, &map, &mut |n| format!("${n}"), sp);
+                        body.push(Stmt { kind: SK::Return(Some(super::exprs::call_method(d, "_value", vec![name_expr("$_e", sp)]))), span: sp });
+                    }
                     let f = FuncDef {
                         name: "get".into(), tparams: vec![], params: vec![Param { name: "$k".into(), ty: None, default: None, star: false, only: 0, span: sp }],
-                        ret: None, body: Some(vec![Stmt { kind: SK::Return(Some(body)), span: sp }]), decorators: vec![], is_gen: false, is_lambda: true, ext: None, span: sp,
+                        ret: None, body: Some(body), decorators: vec![], is_gen: false, is_lambda: true, ext: None, span: sp,
                     };
                     let f = self.make_item(fx, &Rc::new(f), sp)?;
                     return self.bind(fx, f, pre);
@@ -1334,23 +1595,31 @@ impl Checker {
     }
 
     /// The value of `found` (optional) or else `d`, a number of a wider type: the result has the type of both, as
-    /// `d.get(k, float("inf"))` of a dict of ints. The default is evaluated first.
-    fn or_wider(&mut self, fx: &mut Fx, found: TE, d: TE, sp: Span) -> Res<TE> {
-        let TyK::Opt(t) = *self.t.k(found.ty) else { unreachable!() };
+    /// `d.get(k, float("inf"))` of a dict of ints. The default is evaluated behind the other arguments, and before the operation `o` is done with them.
+    fn or_wider(&mut self, fx: &mut Fx, o: &'static str, args: Vec<TE>, found: Ty, d: TE, sp: Span) -> Res<TE> {
+        let TyK::Opt(t) = *self.t.k(found) else { unreachable!() };
         let j = self.join(t, d.ty)?.unwrap();
         let mut pre = vec![];
         let names = fx.names.clone();
-        let d = if classes::is_const(&d) { d } else {
-            let n = self.bind(fx, d, &mut pre)?;
-            self.value(fx, &n, None)?
-        };
-        let f = self.bind(fx, found, &mut pre)?;
+        let (args, d) = self.with_default(fx, args, d, &mut pre)?;
+        let f = self.bind(fx, te(TX::Op(o, args), found, sp), &mut pre)?;
         let f = self.value(fx, &f, None)?;
         let has = te(TX::Not(bx(te(TX::IsNone(bx(f.clone())), BOOL, sp))), BOOL, sp);
         let x = te(TX::Unwrap(bx(f), false), t, sp);
         let (x, d) = (self.coerce(fx, x, j, "the value")?, self.coerce(fx, d, j, "the default")?);
         fx.leave_names(names);
         Ok(self.wrap_pre(pre, te(TX::Cond(bx(has), bx(x), bx(d)), j, sp)))
+    }
+
+    /// The arguments of a method and its default value, evaluated in this order, when the default is used outside of the operation
+    fn with_default(&mut self, fx: &mut Fx, mut args: Vec<TE>, d: TE, pre: &mut Vec<TS>) -> Res<(Vec<TE>, TE)> {
+        if self.settled(fx, &d) {
+            return Ok((args, d));
+        }
+        args.push(d);
+        let mut v = self.in_turn(fx, args, pre)?;
+        let d = v.pop().unwrap();
+        Ok((v, d))
     }
 
     /// `Counter(data)` of bytes counts ints, as in Python: a class of the standard library that takes `list[T]`, or
@@ -1373,6 +1642,60 @@ impl Checker {
             None => v,
         });
         Ok(())
+    }
+
+    /// A template that takes None for "there was no element". When one of the variables `vars` may be None itself, `flagged` stands for it, which counts otherwise.
+    fn none_counts(&mut self, fx: &mut Fx, src: &str, flagged: &str, vars: &[&str], subs: &[(&str, Expr)], sp: Span) -> Res<TE> {
+        let (before, id, first) = (self.state(fx), self.counter + 1, fx.locals.len());
+        let r = self.template(fx, src, subs, None, sp);
+        let open = vars.iter().any(|v| {
+            let name = format!("$t{id}{v}");
+            fx.locals[first..].iter().any(|l| l.name == name && matches!(self.t.k(l.ty), TyK::Opt(_)))
+        });
+        if !open || src == flagged || fx.restart {
+            return r;
+        }
+        self.back_to(fx, before);
+        self.template(fx, flagged, subs, None, sp)
+    }
+    /// The iterable of a call whose later arguments are evaluated before its elements: a generator with what it runs over, anything else as a value
+    fn source_now(&mut self, fx: &mut Fx, it: &Expr, pre: &mut Vec<TS>) -> Res<Expr> {
+        if self.lazy(it) {
+            return self.sources_now(fx, it, pre);
+        }
+        let v = self.value(fx, it, None)?;
+        self.bind(fx, v, pre)
+    }
+    /// The value of `print(*it)`, whose elements become texts only when all arguments are evaluated. `alone`: there are no others, `later`: they call something.
+    fn shown_later(&mut self, fx: &mut Fx, it: &Expr, alone: bool, later: bool, pre: &mut Vec<TS>) -> Res<Expr> {
+        let plain = |c: &Checker, t: Ty| matches!(c.t.k(t), TyK::Str | TyK::Bool | TyK::Int(_) | TyK::F64 | TyK::F32 | TyK::Var(_));
+        let v = if self.lazy(it) || matches!(it.kind, EK::Comp { kind: CompKind::List, .. }) {
+            let before = self.state(fx);
+            let l = self.list_of(fx, it, it.span)?;
+            let t = self.element_of(&l)?;
+            if alone && plain(self, t) {
+                self.back_to(fx, before); // nobody can see the difference: no list
+                return Ok(it.clone());
+            }
+            l
+        } else {
+            let v = self.value(fx, it, None)?;
+            match *self.t.k(v.ty) {
+                TyK::List(_) if later && !own_list(&v) => te(TX::Op("list.copy", vec![v.clone()]), v.ty, v.sp),
+                TyK::Iter(t) if !alone || !plain(self, t) => self.to_list(fx, v, it.span)?,
+                TyK::Dict(..) | TyK::Set(_) if later => self.to_list(fx, v, it.span)?,
+                _ => v,
+            }
+        };
+        self.bind(fx, v, pre)
+    }
+    /// What the compiler knows about `v` without its value: it is evaluated all the same when that can be noticed.
+    fn known_of(&self, v: TE, known: TE) -> TE {
+        if super::stmts::sure(&v) {
+            return known;
+        }
+        let (ty, sp) = (known.ty, v.sp);
+        te(TX::Block(vec![TS { k: SX::Expr(v), sp }], bx(known)), ty, sp)
     }
 
     /// The elements of bytes as ints, as in Python: `list(data)` can take any number, and their sums and products do not overflow.
@@ -1401,10 +1724,8 @@ impl Checker {
             return Ok(v);
         }
         if matches!(self.t.k(v.ty), TyK::List(_)) {
-            // a literal or fresh result needs no copy
-            let fresh = matches!(v.k, TX::List(_) | TX::Block(..));
             let ty = v.ty;
-            return Ok(if fresh { v } else { te(TX::Op("list.copy", vec![v]), ty, sp) });
+            return Ok(if own_list(&v) { v } else { te(TX::Op("list.copy", vec![v]), ty, sp) });
         }
         self.to_list(fx, v, sp)
     }
@@ -1453,15 +1774,17 @@ impl Checker {
     /// Is this an object, or a tuple or list with some in it, whose comparison may call a method of the program?
     fn compared_by_program(&self, t: Ty) -> bool {
         match self.t.k(t) {
-            TyK::Adt(..) => true,
+            TyK::Adt(c, a) => !self.modules[self.classes[*c as usize].module].is_std || a.iter().any(|x| self.compared_by_program(*x)),
             TyK::Tuple(v) => v.iter().any(|x| self.compared_by_program(*x)),
             TyK::List(x) | TyK::Opt(x) => self.compared_by_program(*x),
+            TyK::Item(_) | TyK::Fn(..) => true, // what cmp_to_key() keeps
             _ => false,
         }
     }
     fn min_max(&mut self, fx: &mut Fx, n: &str, args: &[Arg], sp: Span) -> Res<TE> {
         let (pos, kw) = self.kwargs(args, &["key", "default"], n)?;
         let less = n == "min";
+        let over = ("over", name_expr("!__over", sp)); // max() asks `x > best`: see special.rs
         let mut pre = vec![];
         let names = fx.names.clone();
         if pos.len() >= 2 && kw.is_empty() {
@@ -1489,8 +1812,8 @@ impl Checker {
                 }
                 let a = self.bind(fx, acc, &mut pre)?;
                 let b = self.bind(fx, y, &mut pre)?;
-                let src = if less { "b if b < a else a" } else { "b if a < b else a" };
-                acc = self.template(fx, src, &[("a", a), ("b", b)], None, sp)?;
+                let src = if less { "b if b < a else a" } else { "b if over(a, b) else a" };
+                acc = self.template(fx, src, &[("a", a), ("b", b), over.clone()], None, sp)?;
             }
             fx.leave_names(names);
             return Ok(self.wrap_pre(pre, acc));
@@ -1498,27 +1821,52 @@ impl Checker {
         if pos.is_empty() {
             return err(sp, format!("{n}() needs a value"));
         }
-        let it = if pos.len() == 1 { self.as_generator(fx, pos[0]).unwrap_or_else(|| pos[0].clone()) } else { mk_expr(EK::List(pos.iter().map(|x| (*x).clone()).collect()), sp) };
+        let mut it = if pos.len() == 1 { self.as_generator(fx, pos[0]).unwrap_or_else(|| pos[0].clone()) } else { mk_expr(EK::List(pos.iter().map(|x| (*x).clone()).collect()), sp) };
+        let mut kw: HashMap<String, Expr> = kw.into_iter().map(|(k, e)| (k, e.clone())).collect();
+        let path = |e: &Expr| crate::sugar::dotted(e).is_some();
+        if kw.iter().any(|(k, e)| !(self.calm(fx, e) || k == "key" && path(e))) {
+            // Python evaluates key= and default= behind the iterable, and before it asks for the first element
+            it = self.source_now(fx, if pos.len() == 1 { pos[0] } else { &it }, &mut pre)?;
+            for a in args {
+                match a.name.as_deref() {
+                    Some("key") => {
+                        let f = self.key_arg(fx, &a.value, false, &mut pre)?;
+                        kw.insert("key".into(), f);
+                    }
+                    Some(_) => {
+                        let v = self.value(fx, &a.value, None)?;
+                        let v = self.bind(fx, v, &mut pre)?;
+                        kw.insert("default".into(), v);
+                    }
+                    None => {}
+                }
+            }
+        }
         let raise = format!("raise ValueError(\"{n}() iterable argument is empty\")");
         let r = if let Some(k) = kw.get("key") {
-            let f = self.key_arg(fx, k, &mut pre)?;
-            let c = if less { "_k < _bk" } else { "_bk < _k" };
+            // max(d, key=d.get): no key can be missing
+            let own = matches!(&k.kind, EK::Attr(b, m) if m == "get" && path(b) && crate::sugar::dotted(b) == crate::sugar::dotted(&it));
+            let f = self.key_arg(fx, k, own, &mut pre)?;
+            let c = if less { "_k < _bk" } else { "over(_bk, _k)" };
             let tail = if kw.contains_key("default") { "_d = d\nif _b is not None: _d = _b\n_d".to_string() } else { format!("if _b is None: {raise}\n_b") };
             let src = format!("_b = None\n_bk = None\nfor _x in it:\n    _k = f(_x)\n    if _bk is None or {c}:\n        _b = _x\n        _bk = _k\n{tail}");
-            let mut subs = vec![("f", f), ("it", it)];
+            let tail = if kw.contains_key("default") { "_d = d\nif not _n: _d = _b\n_d".to_string() } else { format!("if _n: {raise}\n_b") };
+            let flagged = format!("_n = True\nfor _x in it:\n    _k = f(_x)\n    if _n:\n        _b = _x\n        _bk = _k\n        _n = False\n    elif {c}:\n        _b = _x\n        _bk = _k\n{tail}");
+            let mut subs = vec![("f", f), ("it", it), over];
             if let Some(d) = kw.get("default") {
-                subs.push(("d", (*d).clone()));
+                subs.push(("d", d.clone()));
             }
-            self.template(fx, &src, &subs, None, sp)?
+            self.none_counts(fx, &src, &flagged, &["_x", "_k"], &subs, sp)?
         } else {
-            let c = if less { "_x < _b" } else { "_b < _x" };
+            let c = if less { "_x < _b" } else { "over(_b, _x)" };
+            let flagged = |tail: &str| format!("_n = True\nfor _x in it:\n    if _n:\n        _b = _x\n        _n = False\n    elif {c}: _b = _x\n{tail}");
             if let Some(d) = kw.get("default") {
                 let src = format!("_b = None\nfor _x in it:\n    if _b is None or {c}: _b = _x\n_d = d\nif _b is not None: _d = _b\n_d");
-                self.template(fx, &src, &[("it", it), ("d", (*d).clone())], None, sp)?
+                self.none_counts(fx, &src, &flagged("_d = d\nif not _n: _d = _b\n_d"), &["_x"], &[("it", it), ("d", d.clone()), over], sp)?
             } else {
                 // every element once, and the first one is compared with nobody
                 let once = format!("_b = None\nfor _x in it:\n    if _b is None or {c}: _b = _x\nif _b is None: {raise}\n_b");
-                if self.lazy(&it) { self.template(fx, &once, &[("it", it)], None, sp)? } else {
+                if self.lazy(&it) { self.none_counts(fx, &once, &flagged(&format!("if _n: {raise}\n_b")), &["_x"], &[("it", it), over], sp)? } else {
                     let v = self.value(fx, &it, None)?;
                     let v = if matches!(self.t.k(v.ty), TyK::List(_)) { v } else { self.to_list(fx, v, sp)? };
                     let own = matches!(self.t.k(v.ty), TyK::List(x) if self.compared_by_program(*x));
@@ -1526,7 +1874,7 @@ impl Checker {
                     // numbers and texts do not notice that the first one meets itself, and this loop is quicker
                     let src = if own { format!("if len(it) == 0: {raise}\n_b = it[0]\n_first = True\nfor _x in it:\n    if _first: _first = False\n    elif {c}: _b = _x\n_b") }
                         else { format!("if len(it) == 0: {raise}\n_b = it[0]\nfor _x in it:\n    if {c}: _b = _x\n_b") };
-                    self.template(fx, &src, &[("it", l)], None, sp)?
+                    self.template(fx, &src, &[("it", l), over], None, sp)?
                 }
             }
         };
@@ -1663,6 +2011,13 @@ impl Checker {
             if !named.is_empty() {
                 each.push(mk_expr(EK::Dict(named), sp));
             }
+            if each.len() > 1 && each[1..].iter().any(super::stmts::has_call) {
+                // all of them are evaluated before the first one changes anything
+                for x in each.iter_mut() {
+                    let v = if self.lazy(x) { self.list_of(fx, x, sp)? } else { self.value(fx, x, None)? };
+                    *x = self.bind(fx, v, &mut pre)?;
+                }
+            }
             for x in each {
                 let v = self.expr(fx, &me, None)?;
                 let r = self.builtin_method(fx, v, m, &[Arg { name: None, star: false, value: x }], None, sp)?;
@@ -1677,8 +2032,8 @@ impl Checker {
                 let object = self.adt(v.ty).is_some() && self.find_method(v.ty, "items")?.is_some();
                 if object || matches!(self.t.k(v.ty), TyK::List(_) | TyK::Iter(_)) {
                     let mut pre = vec![];
-                    let it = self.bind(fx, v, &mut pre)?;
                     let me = self.bind(fx, recv, &mut pre)?;
+                    let it = self.bind(fx, v, &mut pre)?;
                     let src = if object { "for _k, _v in it.items(): me[_k] = _v\n0" } else { "for _k, _v in it: me[_k] = _v\n0" };
                     let r = self.template(fx, src, &[("it", it), ("me", me)], None, sp)?;
                     pre.push(TS { k: SX::Expr(r), sp });
@@ -1772,13 +2127,18 @@ impl Checker {
                         let o = if m == "startswith" { "str.startswith" } else { "str.endswith" };
                         if let [Arg { value: Expr { kind: EK::Tuple(alts), .. }, name: None, .. }] = args {
                             return self.with_temp(fx, recv, |c, fx, s| {
-                                let mut acc = te(TX::Bool(false), BOOL, sp);
+                                let mut all = vec![];
                                 for a in alts {
                                     let v = c.value(fx, a, Some(STR))?;
-                                    let v = c.coerce(fx, v, STR, "this prefix")?;
-                                    acc = te(TX::Or(bx(acc), bx(te(TX::Op(o, vec![s.clone(), v]), BOOL, sp))), BOOL, sp);
+                                    all.push(c.coerce(fx, v, STR, "this prefix")?);
                                 }
-                                Ok(acc)
+                                // the whole tuple is evaluated before the first comparison
+                                let mut pre = vec![];
+                                if !all.iter().skip(1).all(super::stmts::sure) {
+                                    all = c.in_turn(fx, all, &mut pre)?;
+                                }
+                                let r = all.into_iter().fold(te(TX::Bool(false), BOOL, sp), |acc, v| te(TX::Or(bx(acc), bx(te(TX::Op(o, vec![s.clone(), v]), BOOL, sp))), BOOL, sp));
+                                Ok(c.wrap_pre(pre, r))
                             });
                         }
                         (o, vec![("prefix", STR, None)], BOOL)
@@ -1893,27 +2253,45 @@ impl Checker {
                         if !pos.is_empty() {
                             return err(sp, "sort() takes only key= and reverse=");
                         }
-                        let rev = match kw.get("reverse") {
-                            Some(e) => {
-                                let v = self.value(fx, e, Some(BOOL))?;
-                                self.coerce(fx, v, BOOL, "'reverse'")?
-                            }
-                            None => te(TX::Bool(false), BOOL, sp),
+                        let mut rev = te(TX::Bool(false), BOOL, sp);
+                        let reverse = |c: &mut Self, fx: &mut Fx, e: &Expr| {
+                            let v = c.value(fx, e, Some(BOOL))?;
+                            c.coerce(fx, v, BOOL, "'reverse'")
                         };
-                        let Some(k) = kw.get("key").filter(|k| !matches!(k.kind, EK::None)) else {
+                        if kw.get("key").is_none_or(|k| matches!(k.kind, EK::None)) {
+                            if let Some(e) = kw.get("reverse") {
+                                rev = reverse(self, fx, e)?;
+                            }
                             self.need(Need::Less, t, sp);
                             return Ok(op("list.sort", recv, vec![rev], UNIT));
-                        };
+                        }
                         let mut pre = vec![];
                         let names = fx.names.clone();
                         let l = self.bind(fx, recv, &mut pre)?;
-                        let f = self.key_arg(fx, k, &mut pre)?;
-                        let ks = self.template(fx, "_n = len(it)\n[f(it[_i]) for _i in range(_n)]", &[("f", f), ("it", l.clone())], None, sp)?;
+                        // both arguments, in the order of the call, before the keys of the elements
+                        let mut f = None;
+                        for a in args {
+                            if a.name.as_deref() == Some("key") {
+                                f = Some(self.key_arg(fx, &a.value, true, &mut pre)?);
+                            } else {
+                                let v = reverse(self, fx, &a.value)?;
+                                rev = self.in_turn(fx, vec![v], &mut pre)?.pop().unwrap();
+                            }
+                        }
+                        // one element has no key that something could be compared with
+                        let get = matches!(&kw["key"].kind, EK::Attr(_, m) if m == "get");
+                        let ks = self.template(fx, if get { "_n = len(it)\n[f(it[_i]) for _i in range(_n if _n > 1 else 0)]" } else { "_n = len(it)\n[f(it[_i]) for _i in range(_n)]" }, &[("f", f.unwrap()), ("it", l.clone())], None, sp)?;
                         let kt = self.element_of(&ks)?;
                         self.need(Need::Less, kt, sp);
                         let l = self.expr(fx, &l, None)?;
                         fx.leave_names(names);
-                        return Ok(self.wrap_pre(pre, op("list.sort_by", l, vec![ks, rev], UNIT)));
+                        let many = te(TX::Cmp(CmpOp::Gt, bx(op("len", l.clone(), vec![], INT)), bx(int(1))), BOOL, sp);
+                        let sort = op("list.sort_by", l, vec![ks, rev], UNIT);
+                        if get {
+                            pre.push(TS { k: SX::If(many, vec![TS { k: SX::Expr(sort), sp }], vec![]), sp });
+                            return Ok(self.wrap_pre(pre, te(TX::None, UNIT, sp)));
+                        }
+                        return Ok(self.wrap_pre(pre, sort));
                     }
                     "push" | "add" => return Err(self.no_method(&recv, m, sp).hint("use .append(x)")),
                     _ => return Err(self.no_method(&recv, m, sp)),
@@ -1940,7 +2318,8 @@ impl Checker {
                                     self.t.settle(v);
                                     let a = self.sig(fx, m, &args[..1], &[("key", k, None)], sp)?;
                                     let r = self.t.opt(v);
-                                    let found = self.bind(fx, op("dict.get", recv, a, r), &mut pre)?;
+                                    let (a, d) = self.with_default(fx, [recv].into_iter().chain(a).collect(), d, &mut pre)?;
+                                    let found = self.bind(fx, te(TX::Op("dict.get", a), r, sp), &mut pre)?;
                                     let d = self.bind(fx, d, &mut pre)?;
                                     let r = self.template(fx, "float(r) if r is not None else d", &[("r", found), ("d", d)], None, sp)?;
                                     fx.leave_names(names);
@@ -1955,8 +2334,10 @@ impl Checker {
                                     self.t.unify(x, v);
                                     let a = self.sig(fx, m, &args[..1], &[("key", k, None)], sp)?;
                                     let r = self.t.opt(v);
-                                    let found = op("dict.get", recv, a, r);
-                                    return Ok(te(TX::Coalesce(bx(found), bx(d)), r, sp));
+                                    let mut pre = vec![];
+                                    let (a, d) = self.with_default(fx, [recv].into_iter().chain(a).collect(), d, &mut pre)?;
+                                    let found = te(TX::Op("dict.get", a), r, sp);
+                                    return Ok(self.wrap_pre(pre, te(TX::Coalesce(bx(found), bx(d)), r, sp)));
                                 }
                             }
                             let a = self.sig(fx, m, args, &[("key", k, None), ("default", v, None)], sp);
@@ -1992,7 +2373,7 @@ impl Checker {
                             if self.wider_number(v, d.ty)? {
                                 let key = self.sig(fx, m, &args[..1], &[("key", k, None)], sp)?;
                                 let r = self.t.opt(v);
-                                return self.or_wider(fx, op("dict.pop_opt", recv, key, r), d, sp);
+                                return self.or_wider(fx, "dict.pop_opt", [recv].into_iter().chain(key).collect(), r, d, sp);
                             }
                             let a = self.sig(fx, m, args, &[("key", k, None), ("default", v, None)], sp)?;
                             return Ok(op("dict.pop_or", recv, a, v));

@@ -15,17 +15,31 @@ impl Gen<'_> {
     /// Variables with a generator that is made in one place and used up by one loop, as in `it = f(x)`, `for y in it`
     pub fn find_generators(&mut self, body: &Body) {
         let iter = |l: &Local| l.store == Store::Plain && !l.flag && matches!(self.c.t.k(l.ty), TyK::Iter(_));
-        let mut found: HashMap<LocalId, (u32, u32, Option<InstId>)> = (0..).zip(&body.locals).filter(|(i, l)| iter(l) && !body.params.contains(i)).map(|(i, _)| (i, (0, 0, None))).collect();
+        let mut found: HashMap<LocalId, (i32, u32, Option<InstId>)> = (0..).zip(&body.locals).filter(|(i, l)| iter(l) && !body.params.contains(i)).map(|(i, _)| (i, (0, 0, None))).collect();
         if found.is_empty() {
             return;
         }
         let mut made: Vec<(LocalId, *const TE)> = vec![];
         let cell = std::cell::RefCell::new(&mut found);
-        deep(&body.stmts, &mut |e| if let TX::Local(l) | TX::Walrus(l, _) = &e.k {
-            if let Some(x) = cell.borrow_mut().get_mut(l) {
+        let ends = |i: InstId| self.c.insts[i as usize].module == self.c.prelude && matches!(self.c.insts[i as usize].name.as_str(), "_iter_drop" | "_iter_close");
+        deep(&body.stmts, &mut |e| match &e.k {
+            TX::Local(l) | TX::Walrus(l, _) => if let Some(x) = cell.borrow_mut().get_mut(l) {
                 x.0 += 1;
-            }
+            },
+            // the end behind the loop does not count
+            TX::Call(i, v) if ends(*i) => if let TX::Local(l) = &v[0].k {
+                if let Some(x) = cell.borrow_mut().get_mut(l) {
+                    x.0 -= 1;
+                }
+            },
+            _ => {}
         }, &mut |s| match &s.k {
+            // the loop itself mentions it once more
+            SX::Expr(TE { k: TX::Op("iter.pass", v), .. }) => if let TX::Local(l) = &v[0].k {
+                if let Some(x) = cell.borrow_mut().get_mut(l) {
+                    x.0 -= 1;
+                }
+            },
             SX::Set(TE { k: TX::Local(l), .. }, v) => made.push((*l, v)),
             SX::For(srcs, ..) => for s in srcs {
                 if let (Src::Iter, TX::Local(l)) = (s.kind, &s.e[0].k) {
@@ -48,7 +62,8 @@ impl Gen<'_> {
     }
 
     /// The new generator `e` as a C expression: on the stack of the function that runs, or on the heap when that is a generator itself
-    fn new_generator(&mut self, i: InstId, e: &TE) -> String {
+    /// `now`: a loop asks for its first element at once, so nobody can see whether what it prepares has run already.
+    fn new_generator(&mut self, i: InstId, e: &TE, now: bool) -> String {
         let bound = matches!(&e.k, TX::CallItem(..)) && self.c.insts[i as usize].item.is_none();
         if self.f.gen || bound || self.self_by_ptr(i) {
             return self.ex(e);
@@ -64,12 +79,17 @@ impl Gen<'_> {
             _ => unreachable!("call of a generator"),
         };
         let x = self.seq(&args, |_, x| format!("fn{i}_at(&{m}{})", x.iter().map(|x| format!(", {x}")).collect::<String>()));
-        format!("({{ {m} = (G{i}){{0}}; {x}; }})")
+        let begins = begins(&self.c.insts[i as usize].body.stmts);
+        if begins == Begins::No || now && begins == Begins::Outside {
+            return format!("({{ {m} = (G{i}){{0}}; {x}; }})");
+        }
+        let (it, t) = (self.cty(e.ty), self.tmp());
+        format!("({{ {m} = (G{i}){{0}}; {it} {t} = {x}; fn{i}_begin(&{m}); {t}; }})")
     }
     /// `it = f(x)` for such a variable
     pub fn set_generator(&mut self, l: LocalId, v: &TE) -> Option<String> {
         let i = *self.f.generators.get(&l)?;
-        let (x, at) = (self.new_generator(i, v), self.var(l));
+        let (x, at) = (self.new_generator(i, v, false), self.var(l));
         Some(format!("{at} = {x};\n"))
     }
     /// `for ... in e`: the generator and the C function that gets its next element, when that is known
@@ -78,10 +98,23 @@ impl Gen<'_> {
             TX::Local(l) => (*self.f.generators.get(l)?, self.ex(e)),
             _ => {
                 let i = self.generator_of(e)?;
-                (i, self.new_generator(i, e))
+                (i, self.new_generator(i, e, true))
             }
         };
         Some((x, format!("fn{i}_next")))
+    }
+    /// Is this generator something else in Python, such as `iter(xs)`, `zip(a, b)` and the functions of itertools? Those have no close() and no throw(): `yield from`
+    /// does not end them with the generator that waits in it.
+    pub fn is_plain(&self, i: InstId) -> bool {
+        let x = &self.c.insts[i as usize];
+        let m = &self.c.modules[x.module];
+        x.module == self.c.prelude || m.is_std && m.name == "itertools" || x.def.name == crate::check::ITERATOR
+    }
+    /// Is `x`, an exception that is thrown into a generator, the GeneratorExit that ends it?
+    pub fn closes(&mut self, x: &str) -> String {
+        let t = self.c.prelude_class("GeneratorExit");
+        let t = self.c.t.mk(TyK::Adt(t, vec![]));
+        if self.c.class_map.contains_key(&t) { format!("cy_isinstance({x}, {})", self.tid(t)) } else { "false".into() }
     }
     /// The condition that gets the next element (of type `t`) of the iterator `it` into `y`, when nobody knows which code that is. A generator that
     /// reads from an iterator is often one stage of a chain, as in `chain = without(chain, p)`, and then the stage before it runs the same code: that

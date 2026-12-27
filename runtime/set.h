@@ -22,41 +22,43 @@ static CY_FN K S_(pop)(S* s, const CyLoc* loc) {
   return x.key;
 }
 
-/* Adds the elements of `from` to `to`; with a filter only those whose presence in the filter equals `keep`. */
-static CY_FN void S_(collect_)(S* to, S* from, S* filter, bool keep) {
+/* Adds the elements of `from` to `to`; with a filter only those whose presence in the filter equals `keep`. `theirs`: the filter gives its own element,
+   which is equal but may be another object. */
+static CY_FN void S_(collect_)(S* to, S* from, S* filter, bool keep, bool theirs) {
   for (i64 i = 0; (i = S_(next)(from, i)) >= 0; i++) {
     if (filter) S_(ahead_loop_)(filter, from, i);
     S_(ahead_loop_)(to, from, i);
     E x = from->ents[i];
     u64 slot;
     bool is_new;
-    if (!filter || (S_(probe_)(filter, x.key, x.hash, &slot) >= 0) == keep) S_(put_)(to, x.key, x.hash, &is_new);
+    i64 at = filter ? S_(probe_)(filter, x.key, x.hash, &slot) : -1;
+    if (!filter || (at >= 0) == keep) S_(put_)(to, theirs ? filter->ents[at].key : x.key, x.hash, &is_new);
   }
 }
 static CY_FN void S_(update)(S* s, S* other) {
   if (s == other) return;
   if (s->count == 0 && other->count > s->cap) S_(rehash_)(s, other->count);
-  S_(collect_)(s, other, NULL, true);
+  S_(collect_)(s, other, NULL, true, false);
 }
 static CY_FN S* S_(union)(S* a, S* b) {
   S* r = S_(copy)(a);
   S_(update)(r, b);
   return r;
 }
-/* Walks the smaller set, whose order the result has */
+/* Walks the smaller set, whose order the result has. The elements are those of the smaller one, too, and those of b when both have as many. */
 static CY_FN S* S_(inter)(S* a, S* b) {
   S* r = S_(new)(0);
-  if (b->count < a->count) S_(collect_)(r, b, a, true); else S_(collect_)(r, a, b, true);
+  if (b->count < a->count) S_(collect_)(r, b, a, true, false); else S_(collect_)(r, a, b, true, a->count == b->count);
   return r;
 }
 static CY_FN S* S_(diff)(S* a, S* b) {
   S* r = S_(new)(0);
-  S_(collect_)(r, a, b, false);
+  S_(collect_)(r, a, b, false, false);
   return r;
 }
 static CY_FN S* S_(symdiff)(S* a, S* b) {
   S* r = S_(diff)(a, b);
-  S_(collect_)(r, b, a, false);
+  S_(collect_)(r, b, a, false, false);
   return r;
 }
 /* a <= b */

@@ -69,7 +69,7 @@ struct Walk {
 
 /// Operations that only look at their operands: nothing remembers them, and the result does not share their memory.
 const LOOKS: &[&str] = &[
-    "len", "ord", "hash", "in.str", "in.list", "list.count", "list.index", "list.made", "prefetch", "print", "eprint", "same.object", "same.type", "repr", "int.parse", "float.parse", "str.startswith", "str.endswith", "str.find",
+    "len", "ord", "hash", "in.str", "in.list", "list.count", "list.index", "list.made", "prefetch", "print", "eprint", "same.object", "same.type", "type.below", "repr", "int.parse", "float.parse", "str.startswith", "str.endswith", "str.find",
     "str.rfind", "str.index", "str.count", "str.isdigit", "str.isalpha", "str.isalnum", "str.isspace", "str.isupper", "str.islower",
 ];
 /// Operations that change the list that comes first, which stays the same object

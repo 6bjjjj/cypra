@@ -113,7 +113,7 @@ test "Counter":
     del letters["o"]
     del letters["o"]
     assert list(letters.elements()) == ["h", "h", "h", "e", "l", "l"] and [k for k in letters] == ["h", "e", "l"]
-    assert letters.get("x") == 0 and letters.get("x", 7) == 7 and letters.pop("e") == 1 and err(lambda: letters.pop("e")).startswith("KeyError")
+    assert letters.get("x") is None and letters["x"] == 0 and letters.get("x", 7) == 7 and letters.pop("e") == 1 and err(lambda: letters.pop("e")).startswith("KeyError")
 
 test "Counter: arithmetic":
     a = Counter(list("aaabbc"))

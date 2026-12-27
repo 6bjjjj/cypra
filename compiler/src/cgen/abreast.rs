@@ -20,7 +20,7 @@
 //! * A divisor that is 0 is remembered. Then the SIDE rounds count for nothing, and the ordinary loop behind takes over at the first of them and raises
 //!   at the right place.
 //! CYPRA_LANES=off switches this off, too.
-use super::apart::root;
+use super::depend::root;
 use super::stmts::each_expr;
 use super::*;
 use crate::ast::BinOp;
@@ -48,7 +48,7 @@ struct Rows<'a> {
     fixed: Vec<LocalId>,
 }
 
-fn flat<'a>(b: &'a [TS], out: &mut Vec<&'a TS>) {
+pub(super) fn flat<'a>(b: &'a [TS], out: &mut Vec<&'a TS>) {
     for s in b { if let SX::Block(x) = &s.k { flat(x, out) } else { out.push(s) } }
 }
 
@@ -200,8 +200,8 @@ impl Gen<'_> {
         still.then_some(r)
     }
 
-    /// In front of the ordinary loop `for v in range(lo, hi)`: blocks of SIDE rounds abreast. What they leave, the ordinary loop does.
-    pub(super) fn rows_abreast(&mut self, o: &mut String, srcs: &[LoopSrc], conds: &[String], b: &[TS], els: &[TS]) {
+    /// In front of the ordinary loop `for v in range(lo, hi)`: blocks of SIDE rounds abreast. What they leave, the ordinary loop does. `proof`: the condition of `independent`
+    pub(super) fn rows_abreast(&mut self, o: &mut String, srcs: &[LoopSrc], conds: &[String], b: &[TS], els: &[TS], proof: &str) {
         if self.f.gen || self.f.lane || self.f.side || self.f.card || self.f.loose.is_some() || !els.is_empty() || std::env::var("CYPRA_LANES").is_ok_and(|x| x == "off") { return; }
         let ([s], [cond]) = (srcs, conds) else { return };
         let (Some(v), Some((lo, hi))) = (self.counting(s), cond.split_once(" < ")) else { return };
@@ -229,10 +229,6 @@ impl Gen<'_> {
         for s in rows.srcs {
             // (a range with too many numbers would raise)
             if let (Src::Range, TX::Local(n)) = (s.kind, &s.e.get(1).unwrap_or(&s.e[0]).k) { tests.push(format!("(u64){} <= {most}ULL", self.var(*n))); }
-            if s.kind == Src::List && self.c.t.sh(s.e[0].ty) == self.c.t.sh(rows.list.ty) {
-                let (x, y) = (self.ex(&s.e[0]), self.ex(rows.list));
-                tests.push(format!("(void*){x} != (void*){y}"));
-            }
         }
         // after the loop the variables hold what the last round has left in them
         let mut sets: HashSet<LocalId> = rows.sums.iter().chain(&rows.temps).chain(&rows.counters).copied().collect();
@@ -242,6 +238,8 @@ impl Gen<'_> {
         if after && rows.temps.iter().any(|l| !rows.srcs.iter().any(|s| s.vars.contains(l))) { return; }
         let n = self.id();
         tests.push(format!("{lo} >= 0"));
+        // the rounds are independent of one another (depend.rs)
+        if proof != "true" { tests.push(proof.replace("side_", &SIDE.to_string())); }
         writeln!(o, "if ({}) {{ const i64 e{n} = {};\nfor (; {lo} < e{n} && e{n} - {lo} >= {SIDE} && {lo} <= {most}LL - {SIDE}; {lo} += {SIDE}) {{\n{text}}}\n}}", tests.join(" && "), if after { format!("{hi} > 0 ? {hi} - 1 : 0") } else { hi.to_string() }).unwrap();
     }
 
@@ -266,7 +264,7 @@ impl Gen<'_> {
         }
         if conds.is_empty() || steps.len() != r.srcs.len() || !steps.iter().all(|s| s.ends_with("++")) { return None; }
         // what each round of the inner loop gives to the lanes
-        let given: Vec<LocalId> = r.srcs.iter().map(|s| s.vars[0]).filter(|x| *x != u32::MAX).collect();
+        let given: Vec<LocalId> = r.srcs.iter().filter_map(|s| s.vars.first().copied()).filter(|x| *x != u32::MAX).collect();
         let wide = |l: LocalId| format!("v{l}");
         if given.iter().any(|l| self.var(*l) != wide(*l)) || self.var(v) != wide(v) || r.sums.iter().any(|l| self.var(*l) != wide(*l)) { return None; }
 

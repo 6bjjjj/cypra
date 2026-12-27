@@ -184,7 +184,7 @@ class deque[T]:
         return f"deque({self.to_list()})" if m is None else f"deque({self.to_list()}, maxlen={m})"
     def __str__(self) -> str: return repr(self)
 
-# Counts of hashable things; a missing key counts 0, for c[x] and c.get(x).
+# Counts of hashable things; a missing key counts 0 for c[x], and c.get(x) is None as for a dict.
 class Counter[T]:
     _d: dict[T, int]
     # Counter("hello"), Counter({"a": 2}), Counter(a=2, b=1)
@@ -218,8 +218,10 @@ class Counter[T]:
     def __setitem__(self, x: T, n: int): self._d[x] = n
     def __delitem__(self, x: T):
         if x in self._d: del self._d[x]
-    def get(self, x: T, default: int = 0) -> int: return self._d.get(x, default)
-    def pop(self, x: T, default: int? = None) -> int: return self._d.pop(x) if default is None else self._d.pop(x, default)
+    def get[D](self, x: T, default: D = None): return self._d.get(x) ?? default
+    def pop[D](self, x: T, default: D = _Missing()):
+        if isinstance(default, _Missing): return self._d.pop(x)
+        else: return self._d.pop(x) if x in self._d else default
     def keys(self) -> list[T]: return list(self._d.keys())
     def values(self) -> list[int]: return list(self._d.values())
     def items(self) -> list[(T, int)]: return list(self._d.items())
@@ -239,6 +241,24 @@ class Counter[T]:
     def __sub__(self, o: Counter[T]) -> Counter[T]: return self._combine(o, lambda a, b: a - b)
     def __or__(self, o: Counter[T]) -> Counter[T]: return self._combine(o, lambda a, b: max(a, b))
     def __and__(self, o: Counter[T]) -> Counter[T]: return self._combine(o, lambda a, b: min(a, b))
+    # These change the counter itself, which others may hold, too; counts that are not positive disappear
+    def __iadd__(self, o: Counter[T]) -> Counter[T]:
+        for x, n in o.items(): self._d[x] = self._d.get(x, 0) + n
+        return self._positive()
+    def __isub__(self, o: Counter[T]) -> Counter[T]:
+        for x, n in o.items(): self._d[x] = self._d.get(x, 0) - n
+        return self._positive()
+    def __ior__(self, o: Counter[T]) -> Counter[T]:
+        for x, n in o.items():
+            if n > self._d.get(x, 0): self._d[x] = n
+        return self._positive()
+    def __iand__(self, o: Counter[T]) -> Counter[T]:
+        for x, n in self.items():
+            if o[x] < n: self._d[x] = o[x]
+        return self._positive()
+    def _positive(self) -> Counter[T]:
+        for x in [x for x, n in self._d.items() if n <= 0]: del self._d[x]
+        return self
     def __pos__(self) -> Counter[T]: return self + Counter[T]()
     def __neg__(self) -> Counter[T]: return Counter[T]() - self
     def _combine(self, o: Counter[T], f) -> Counter[T]:
@@ -377,6 +397,9 @@ class OrderedDict[K, V]:
         r = self.copy()
         r.update(o)
         return r
+    def __ior__(self, o) -> OrderedDict[K, V]:
+        self.update(o)
+        return self
     def __repr__(self) -> str: return f"OrderedDict({self._d})" if self._d else "OrderedDict()"
     def __str__(self) -> str: return repr(self)
 

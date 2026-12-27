@@ -93,7 +93,10 @@ impl Checker {
                 }
             }
         }
-        let key = (def_key(def), extra, names.clone(), mixed);
+        // f(name="x", at=point): values that no dict can hold together, so a loop over them is written out
+        let apart = kw.is_some_and(|k| def.params[k].ty.is_none()) && (2..=32).contains(&names.len()) && self.keywords_apart(fx, &def.params[kw.unwrap()].name, &mut flat)?;
+        let mut key = (def_key(def), extra, names.clone(), mixed);
+        if apart { key.2.push("$apart".into()); }
         if let Some((_, d)) = self.spreads.get(&key) {
             return Ok((d.clone(), flat, pre));
         }
@@ -103,7 +106,8 @@ impl Checker {
         let span = def.span;
         for p in &def.params {
             if p.only == 3 {
-                if names.is_empty() {
+                let changed = d.body.as_mut().is_some_and(|b| super::keywords::follow(b, &p.name, &names));
+                if names.is_empty() && !changed {
                     drop_loops(d.body.as_mut().unwrap_or(&mut vec![]), &p.name);
                 }
                 let part = |n: &String| name_expr(&format!("{}${n}", p.name), p.span);
@@ -135,8 +139,20 @@ impl Checker {
                         }
                     });
                 }
+                if apart {
+                    let mut b = d.body.clone().unwrap_or_default();
+                    let text = |n: &String| mk_expr(EK::Str(n.clone()), p.span);
+                    over_keywords(&mut b, &p.name, &|what| mk_expr(EK::Tuple(names.iter().map(|n| match what {
+                        "items" => mk_expr(EK::Tuple(vec![text(n), part(n)]), p.span),
+                        "values" => part(n),
+                        _ => text(n),
+                    }).collect()), p.span));
+                    if !mentions(&b, &p.name) { d.body = Some(b); }
+                }
                 if mentions(d.body.as_deref().unwrap_or(&[]), &p.name) {
-                    let v = if names.is_empty() {
+                    let v = if names.is_empty() && changed && !p.typed() {
+                        mk_expr(EK::Dict(vec![]), p.span)
+                    } else if names.is_empty() {
                         let Some(Stmt { kind: SK::Expr(mut e), .. }) = crate::parser::parse_file(0, "dict[str, str]()").expect("fixed text").pop() else { unreachable!() };
                         if let (Some(t), EK::Call(f, _)) = (p.ty.as_ref().filter(|_| p.typed()), &mut e.kind) {
                             if let EK::Index(_, i) = &mut f.kind {
@@ -184,6 +200,30 @@ impl Checker {
         let d = Rc::new(d);
         self.spreads.insert(key, (def.clone(), d.clone()));
         Ok((d, flat, pre))
+    }
+
+    /// Are among the extra keywords objects that have no type in common with the others, and that json.Value cannot hold either?
+    fn keywords_apart(&mut self, fx: &mut Fx, kw: &str, args: &mut [CallArg]) -> Res<bool> {
+        let (mut ty, mut same, mut objects) = (None, true, false);
+        for a in args.iter_mut().filter(|a| a.name.as_ref().is_some_and(|n| n.strip_prefix(kw).is_some_and(|r| r.starts_with('$')))) {
+            let v = self.arg_value(fx, a.v.clone(), None)?;
+            let t = self.t.sh(v.ty);
+            a.v = AV::Te(v);
+            objects |= match self.t.k(t) {
+                TyK::Adt(..) => !self.is_json(t) && self.find_method(t, "to_json")?.is_none(),
+                TyK::Fn(..) | TyK::Item(_) | TyK::Iter(_) => true,
+                _ => false,
+            };
+            ty = match ty {
+                None => Some(t),
+                Some(u) => {
+                    let joined = self.join(u, t)?;
+                    same &= joined.is_some();
+                    Some(joined.unwrap_or(u))
+                }
+            };
+        }
+        Ok(objects && !same)
     }
 
     /// Nothing is passed for `*args`: the loops over it do nothing, and the types in them would be unknown.
@@ -399,10 +439,19 @@ fn write_out(b: &mut Vec<Stmt>, name: &str, all: &[Expr]) {
     let is = |e: &Expr| matches!(&e.kind, EK::Name(n) if n == name);
     for s in b.iter_mut() {
         walk_mut(s, name, &mut |e| {
-            let EK::Comp { kind, elt, clauses, .. } = &e.kind else { return };
+            // any(f(a) for a in args) stops at the first one: f(args$0) or f(args$1) or ...
+            let lazy = match &e.kind {
+                EK::Call(f, a) => match (&f.kind, &a[..]) {
+                    (EK::Name(n), [Arg { name: None, star: false, value }]) if n == "any" || n == "all" => Some((n == "any", value)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let comp = lazy.map_or(&*e, |x| x.1);
+            let EK::Comp { kind, elt, clauses, .. } = &comp.kind else { return };
             let [c] = &clauses[..] else { return };
             let EK::Name(var) = &c.target.kind else { return };
-            if !matches!(kind, CompKind::List | CompKind::Gen) || !c.ifs.is_empty() || !is(&c.iter) {
+            if !matches!(kind, CompKind::List | CompKind::Gen) || !c.ifs.is_empty() || !is(&c.iter) || lazy.is_some() && *kind != CompKind::Gen {
                 return;
             }
             let var = var.clone();
@@ -416,7 +465,14 @@ fn write_out(b: &mut Vec<Stmt>, name: &str, all: &[Expr]) {
                 let SK::Expr(x) = s.kind else { unreachable!() };
                 x
             });
-            e.kind = EK::List(items.collect());
+            let Some((any, _)) = lazy else {
+                e.kind = EK::List(items.collect());
+                return;
+            };
+            let sp = e.span;
+            let truth = |x: Expr| mk_expr(EK::Call(Box::new(name_expr("!bool", x.span)), vec![Arg { name: None, star: false, value: x }]), sp);
+            let all: Vec<Expr> = items.map(truth).collect();
+            *e = all.into_iter().rev().reduce(|b, a| mk_expr(if any { EK::Or(Box::new(a), Box::new(b)) } else { EK::And(Box::new(a), Box::new(b)) }, sp)).unwrap_or(mk_expr(EK::Bool(!any), sp));
         });
     }
     let mut i = 0;
@@ -477,6 +533,37 @@ fn mentions(b: &[Stmt], name: &str) -> bool {
         walk_mut(s, name, &mut |e| hit |= matches!(&e.kind, EK::Name(n) if n == name));
     }
     hit
+}
+
+/// Gives the loops over the keywords `name` (`for k, v in name.items()`, `.values()`, `.keys()`, `for k in name`) the source that `all` makes.
+fn over_keywords(b: &mut [Stmt], name: &str, all: &dyn Fn(&str) -> Expr) {
+    let me = |e: &Expr| matches!(&e.kind, EK::Name(n) if n == name);
+    for s in b {
+        if let SK::For { iter, parallel: false, .. } = &mut s.kind {
+            let what = match &iter.kind {
+                EK::Call(f, a) if a.is_empty() => match &f.kind {
+                    EK::Attr(o, m) if me(o) && matches!(m.as_str(), "items" | "values" | "keys") => Some(m.clone()),
+                    _ => None,
+                },
+                _ => me(iter).then(|| "keys".to_string()),
+            };
+            if let Some(m) = what { *iter = all(&m); }
+        }
+        match &mut s.kind {
+            SK::If(_, x, y) | SK::While(_, x, y) | SK::For { body: x, orelse: y, .. } => {
+                over_keywords(x, name, all);
+                over_keywords(y, name, all);
+            }
+            SK::With(_, x) => over_keywords(x, name, all),
+            SK::Try { body, handlers, orelse, finally } => {
+                over_keywords(body, name, all);
+                handlers.iter_mut().for_each(|h| over_keywords(&mut h.body, name, all));
+                over_keywords(orelse, name, all);
+                over_keywords(finally, name, all);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Calls `f` for every expression below `s`, outermost first, except in functions that have a parameter `name` of their own.

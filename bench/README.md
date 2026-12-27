@@ -11,5 +11,6 @@
 | `goose/` | our versions of the 16 benchmark programs of the [Goose language](https://github.com/aardappel/goose); `NAME.cyp` as one writes it, `NAME_tuned.cyp` with the methods of its expert versions. The rivals' programs are in the folder `bench` of that project |
 | `collections/` | our versions of the programs of [Programming-Language-Benchmarks](https://github.com/hanabi1224/Programming-Language-Benchmarks), [LangArena](https://github.com/kostya/LangArena), [plb2](https://github.com/attractivechaos/plb2) and [kostya/benchmarks](https://github.com/kostya/benchmarks). The rivals' programs and the inputs are in those projects |
 | `arena/` | the complete LangArena program with its fifty benchmarks: `cypra build main.cyp`, then `./main run.js`. [ARENA.md](ARENA.md) has the results against Goose, C++ and Rust |
+| `variants.cyp` | small changes to a CRC and to a matrix product, to see which of them the compiler still recognizes; the file says how to switch that off |
 
 You need GCC and, for the rivals, `rustc`. Results on another machine will differ; we are glad to hear about rows where Cypra is slow.

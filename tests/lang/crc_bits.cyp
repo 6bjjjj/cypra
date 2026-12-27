@@ -1,4 +1,4 @@
-# CRCs written bit by bit, which the compiler turns into tables and products without carry (cgen/crc.rs): every length, form and polynomial gives
+# CRCs written bit by bit, which the compiler turns into tables and products without carry (cgen/linear.rs): every length, form and polynomial gives
 # what the plain rounds give, and the variables of the loops have their last values
 from random import Random
 

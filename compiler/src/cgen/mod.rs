@@ -7,7 +7,9 @@ mod changes;
 mod choose;
 mod card;
 mod congruent;
-mod crc;
+mod linear;
+mod tables;
+mod depend;
 mod counts;
 mod cores;
 mod early;
@@ -159,6 +161,8 @@ pub struct Fun {
     pub counter: Option<String>,
     /// What the loop that is written now has read of its dictionaries before its first round, to be read again when the head of the loop has changed them
     pub sizes_read: Vec<String>,
+    /// What goes in front of the loop that is written next, see linear.rs
+    pub front: Option<linear::Front>,
     /// Lists that the function returns, and the numbers of the variables that know how long they become
     pub returned: HashSet<LocalId>,
     pub rooms: HashMap<LocalId, u32>,
@@ -173,6 +177,10 @@ pub struct Fun {
     pub memory: String,
     /// Variables whose generator only one loop uses, see gens.rs
     pub generators: HashMap<LocalId, InstId>,
+    /// The iterator to which the next `yield` hands on what is thrown into this generator, and the call that closes it
+    pub pass: Option<(String, String)>,
+    /// The state of a new generator
+    pub begin: u32,
     /// Some of its loops lend lists to the graphics card: the C variable `card_` knows which
     pub card: bool,
     /// Lists that only this function knows, and their room on the stack; is there a `try` in it?
@@ -192,6 +200,8 @@ pub struct Fun {
     pub plain: HashSet<LocalId>,
     /// While statements for 64 elements side by side are written, see apart.rs
     pub lane: bool,
+    /// What counts in there, and the C variable that has the count of the block
+    pub counting: HashMap<LocalId, String>,
     /// The rounds of the loops in here are apart from one another when `c->serial_` is not set: the body of a loop of a @gpu function
     pub side: bool,
     /// The statements of the function or of the parallel loop that is written
@@ -271,6 +281,8 @@ pub struct Gen<'a> {
     pub virts_done: HashMap<u32, String>,
     pub virt_queue: Vec<u32>,
     pub helper_done: HashSet<(u8, Ty)>,
+    /// The tests of support.rs whether a class is below another one
+    pub below_done: HashSet<String>,
     /// Attribute and keyword names used on Python objects.
     pub py_names: HashMap<String, usize>,
     pub lists: BTreeMap<Ty, (bool, bool)>,
@@ -329,6 +341,8 @@ pub struct Gen<'a> {
     pub cards: String,
     /// Inside of a loop that has waited for all arrays it uses
     pub calm: bool,
+    /// Which functions and global variables each function names, see `note_behind`
+    pub behind: HashMap<InstId, depend::Behind>,
     /// ... places whose indices are known to be fine, and variables whose arrays have their memory in a variable `d` and sizes in `s`
     pub sure: HashSet<Span>,
     pub direct: HashSet<LocalId>,
@@ -378,9 +392,9 @@ pub fn generate(c: &mut Checker, opt: Options) -> Output {
         c, opt, fwd: String::new(), defs: String::new(), protos: String::new(), data: String::new(), funcs: String::new(), helpers: String::new(),
         n: 0, pars: 0, locs: vec![], loc_map: HashMap::new(), strs: HashMap::new(), rows: vec![], tids: HashMap::new(), raises: HashMap::new(), defined: HashSet::new(),
         boxes: HashSet::new(), envs: HashSet::new(), canon: HashMap::new(), canon_key: HashMap::new(), queue: vec![], queued: HashSet::new(),
-        virts_done: HashMap::new(), virt_queue: vec![], helper_done: HashSet::new(), py_names: HashMap::new(), lists: BTreeMap::new(), dicts: BTreeMap::new(), sets: BTreeMap::new(),
+        virts_done: HashMap::new(), virt_queue: vec![], helper_done: HashSet::new(), below_done: HashSet::new(), py_names: HashMap::new(), lists: BTreeMap::new(), dicts: BTreeMap::new(), sets: BTreeMap::new(),
         sortkeys: BTreeMap::new(), externs: HashSet::new(), headers: vec![], header_of: HashMap::new(), links: vec![], singles: HashSet::new(), f: Fun::default(), storing: std::ptr::null(), filling: None, marks: HashMap::new(), func_table: vec![],
-        tasks: HashMap::new(), sites: Default::default(), quiet: HashSet::new(), why: Default::default(), by_ref: HashSet::new(), arrays: HashSet::new(), soft: vec![], fills: vec![], tiny: vec![], list_views: vec![], moved: HashSet::new(), regions: Default::default(), sweeps: Default::default(), fresh: Default::default(), lone: HashMap::new(), changed: HashMap::new(), cards: String::new(), calm: false, sure: HashSet::new(), direct: HashSet::new(), own_changes: vec![], all_changes: Default::default(), owners: None, patience: ranges::patience(), calls: Default::default(), origin: HashMap::new(), lean: HashSet::new(),
+        tasks: HashMap::new(), behind: HashMap::new(), sites: Default::default(), quiet: HashSet::new(), why: Default::default(), by_ref: HashSet::new(), arrays: HashSet::new(), soft: vec![], fills: vec![], tiny: vec![], list_views: vec![], moved: HashSet::new(), regions: Default::default(), sweeps: Default::default(), fresh: Default::default(), lone: HashMap::new(), changed: HashMap::new(), cards: String::new(), calm: false, sure: HashSet::new(), direct: HashSet::new(), own_changes: vec![], all_changes: Default::default(), owners: None, patience: ranges::patience(), calls: Default::default(), origin: HashMap::new(), lean: HashSet::new(),
         reprs: HashMap::new(), bares: HashMap::new(), hashed: HashSet::new(), hashes_text: false, fixed_sets: HashMap::new(), pieces: HashMap::new(),
         other_code: false,
         cores: HashMap::new(), carried: HashSet::new(), handed: HashSet::new(), explained: vec![],
@@ -454,6 +468,7 @@ impl Gen<'_> {
 
     fn program(&mut self) -> Output {
         self.late_tables();
+        self.note_behind();
         let inits = self.c.inits.clone();
         let mut main = String::new();
         for i in inits {
@@ -634,14 +649,8 @@ impl Gen<'_> {
     }
 
     fn exception_tids(&mut self) -> String {
-        let names = [
-            "Exception", "ValueError", "IndexError", "KeyError", "TypeError", "ZeroDivisionError", "OverflowError", "NoneError", "OSError",
-            "FileNotFoundError", "RuntimeError", "AssertionError", "MemoryError", "EOFError", "StopIteration", "SystemExit", "NameError", "UnboundLocalError", "AttributeError",
-            "PermissionError", "FileExistsError", "IsADirectoryError", "NotADirectoryError", "ConnectionRefusedError", "ConnectionResetError", "BrokenPipeError", "TimeoutError",
-            "UnicodeDecodeError", "KeyboardInterrupt",
-        ];
         let mut v = vec![];
-        for n in names {
+        for n in crate::check::special::RUNTIME_ERRORS {
             let c = self.c.prelude_class(n);
             let t = self.c.t.mk(TyK::Adt(c, vec![]));
             v.push(self.tid(t).to_string());
@@ -658,6 +667,9 @@ impl Gen<'_> {
     // ---------------------------------------------------------------- small tables
 
     pub fn loc(&mut self, sp: Span) -> String {
+        if sp.line == 0 {
+            return "0".into(); // a line that check/special.rs has written: there is no place to show
+        }
         // the function whose text this is; of a generic one the version that is being written, or the first
         let owner = self.origin.get(&sp).filter(|v| !v.contains(&self.f.inst)).map_or(self.f.inst, |v| v[0]);
         let key = (sp, owner);
@@ -828,7 +840,7 @@ impl Gen<'_> {
             TyK::Iter(x) => {
                 writeln!(self.fwd, "typedef struct {n} {n};").unwrap();
                 let ct = self.cty(x);
-                write!(body, "CyObj h; bool (*next)(void*, {ct}*); CyExc* thrown; i32 state, end;").unwrap();
+                write!(body, "CyObj h; bool (*next)(void*, {ct}*); CyExc* thrown; i32 state, end : 31; u32 plain : 1;").unwrap();
             }
             TyK::Adt(..) => {
                 let ci = self.c.class_inst(t).expect("checked class");
@@ -1459,12 +1471,12 @@ impl Gen<'_> {
         }
     }
 
-    fn generator(&mut self, o: &mut String, i: InstId, sig: &str, body: &Body, code: String) {
+    fn generator(&mut self, o: &mut String, i: InstId, sig: &str, body: &Body, mut code: String) {
         let ret = self.c.insts[i as usize].ret;
         let TyK::Iter(yt) = self.k(ret) else { unreachable!() };
         let (yc, n) = (self.cty(yt), format!("G{i}"));
         let it = self.cty(ret);
-        let mut b = format!("CyObj h; bool (*next)(void*, {yc}*); CyExc* thrown; i32 state, end; void* env; ");
+        let mut b = format!("CyObj h; bool (*next)(void*, {yc}*); CyExc* thrown; i32 state, end : 31; u32 plain : 1; void* env; ");
         let mut p = vec![".env".to_string()];
         for l in 0..body.locals.len() {
             let x = self.f.locals[l].clone();
@@ -1493,6 +1505,19 @@ impl Gen<'_> {
         writeln!(self.defs, "typedef struct {n} {{ {b}}} {n};").unwrap();
         let p = self.offs(&n, p);
         let tid = self.row("generator", "CY_RECORD", &format!("sizeof({n})"), p, Tid(0));
+        // What a generator of the library prepares, up to __begin(), runs when it is made (fn_begin), or in front of its first element when a loop asks for that at once.
+        let first = match begins(&body.stmts) {
+            Begins::No => None,
+            Begins::Inside => Some((format!("{yc} none_; fn{i}_next(g, &none_);"), 0)),
+            Begins::Outside => {
+                let (first, rest) = code.split_once(stmts::BEGIN).expect("the end of the beginning");
+                let (pause, rest) = rest.split_once('\n').expect("the line of the pause");
+                let label = pause.strip_prefix("g->state = ").and_then(|x| x.strip_suffix("; return true;")).and_then(|n| n.parse::<u32>().ok()).expect("its label");
+                let r = (first.to_string() + if first.contains("goto YE") { "if (0) { YE: g->state = g->end; return; }" } else { "" }, label);
+                code = format!("{first}{rest}"); // `rest` begins with the label
+                Some(r)
+            }
+        };
         // a function with a table of its labels could not be inlined
         let labels: String = (1..=self.f.yields).map(|k| format!("case {k}: goto Y{k}; ")).collect();
         let (params, args) = {
@@ -1512,7 +1537,10 @@ impl Gen<'_> {
         if counted {
             writeln!(o, "static inline bool fn{i}_next(void* g_, {yc}* out) {{ cy_th.gens++; const bool r_ = fn{i}_run(g_, out); cy_th.gens--; return r_; }}").unwrap();
         }
-        writeln!(o, "{at} {{ // the new generator, in memory that is zero\n  (({it})g)->next = fn{i}_next; g->end = {};", self.f.yields + 1).unwrap();
+        writeln!(o, "{at} {{ // the new generator, in memory that is zero\n  (({it})g)->next = fn{i}_next; g->end = {};{}", self.f.yields + 1, if self.f.begin > 0 { format!(" g->state = {};", self.f.begin) } else { String::new() }).unwrap();
+        if self.c.throws_into && self.is_plain(i) {
+            writeln!(o, "  g->plain = 1;").unwrap();
+        }
         if self.f.env.is_some() {
             writeln!(o, "  g->env = env_;").unwrap();
         }
@@ -1529,7 +1557,14 @@ impl Gen<'_> {
                 writeln!(o, "  g->v{l} = {star}p{l};").unwrap();
             }
         }
-        writeln!(o, "  return ({it})g;\n}}\nstatic {sig} {{ return fn{i}_at(cy_alloc(sizeof({n}), {tid}){args}); }}").unwrap();
+        writeln!(o, "  return ({it})g;\n}}").unwrap();
+        let Some((first, label)) = first else {
+            writeln!(o, "static {sig} {{ return fn{i}_at(cy_alloc(sizeof({n}), {tid}){args}); }}").unwrap();
+            return;
+        };
+        writeln!(self.protos, "static void fn{i}_begin({n}* g);").unwrap();
+        writeln!(o, "static {}void fn{i}_begin({n}* g) {{\n{first}{}}}", tries(&first), if label > 0 { format!("  g->state = {label};\n") } else { String::new() }).unwrap();
+        writeln!(o, "static {sig} {{ {n}* const g_ = cy_alloc(sizeof({n}), {tid}); {it} const r_ = fn{i}_at(g_{args}); fn{i}_begin(g_); return r_; }}").unwrap();
     }
 
     /// The value `x` of type `from` as a value of the wider type `to`.
@@ -1622,6 +1657,15 @@ impl Gen<'_> {
 }
 
 /// The attribute of a C function whose code sets up handlers (see BG_TRIES in gen.h)
+#[derive(PartialEq)]
+pub enum Begins { No, Outside, Inside }
+/// Has a generator with this body a __begin(), and is that a statement of its own or inside of another one?
+pub fn begins(body: &[TS]) -> Begins {
+    let begin = |s: &TS| matches!(&s.k, SX::Yield(TE { k: TX::Op("generator.begin", _), .. }));
+    let any = std::cell::Cell::new(0);
+    stmts::deep(body, &mut |_| {}, &mut |s| any.set(any.get() + begin(s) as u32));
+    if any.get() == 0 { Begins::No } else if any.get() == 1 && body.iter().any(begin) { Begins::Outside } else { Begins::Inside }
+}
 fn tries(code: &str) -> &'static str {
     if code.contains("CY_TRY(") { "BG_TRIES " } else { "" }
 }

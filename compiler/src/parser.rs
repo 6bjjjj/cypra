@@ -24,6 +24,8 @@ pub struct Parser {
     in_def: u32,
     /// The options of the @dataclass above the class that follows.
     data: Option<DataOpts>,
+    /// @total_ordering stands above the class that comes next.
+    ordered: bool,
     /// Classes of this file so far: after `class Flag:` the name is no longer that of the module enum.
     classes: Vec<String>,
     /// Positions of the `def` that had an `async` in front of them.
@@ -56,7 +58,7 @@ impl Parser {
             }
             out.push(t.clone());
         }
-        Parser { toks: out, pos: 0, saw_yield: false, after: vec![], in_class: false, in_trait: false, depth, lifted: vec![], class_name: None, in_def: 0, data: None, classes: vec![], async_defs, typevars: vec![] }
+        Parser { toks: out, pos: 0, saw_yield: false, after: vec![], in_class: false, in_trait: false, depth, lifted: vec![], class_name: None, in_def: 0, data: None, ordered: false, classes: vec![], async_defs, typevars: vec![] }
     }
     fn program(&mut self) -> Res<Vec<Stmt>> {
         let mut out = vec![];
@@ -448,8 +450,12 @@ impl Parser {
                 continue;
             }
             if self.at("class") || self.at("@") {
-                // these mean nothing here: Cypra derives the comparisons from __lt__ and has no way to change a class
-                if matches!(name.as_deref(), Some("total_ordering" | "functools.total_ordering" | "unique" | "enum.unique" | "final" | "typing.final" | "runtime_checkable" | "typing.runtime_checkable")) {
+                if matches!(name.as_deref(), Some("total_ordering" | "functools.total_ordering")) {
+                    self.ordered = true;
+                    continue;
+                }
+                // these mean nothing here: Cypra has no way to change a class
+                if matches!(name.as_deref(), Some("unique" | "enum.unique" | "final" | "typing.final" | "runtime_checkable" | "typing.runtime_checkable")) {
                     continue;
                 }
             }
@@ -700,6 +706,7 @@ impl Parser {
         }
         let mut c = ClassDef { tparams, bases, ..ClassDef::empty(name, kind, span) };
         c.data = self.data.take();
+        let ordered = std::mem::take(&mut self.ordered);
         let own = |b: &&TypeExpr| matches!(&b.kind, TK::Name(n, _) if self.classes.contains(n));
         let python_enum = c.bases.iter().filter(|b| !own(b)).find_map(|b| crate::sugar::is_enum_base(b)).map(|b| b.to_string());
         self.classes.push(c.name.clone());
@@ -736,6 +743,9 @@ impl Parser {
             crate::sugar::finish_named(&mut c);
         }
         crate::sugar::finish_data(&mut c);
+        if ordered {
+            crate::sugar::finish_order(&mut c);
+        }
         Ok(c)
     }
 
@@ -968,7 +978,7 @@ impl Parser {
                         f.opts.by_name |= d.by_name;
                         // without a type it is no field of a dataclass
                         if !typed {
-                            f.opts = FieldOpts { init: false, repr: false, compare: false, by_name: false };
+                            f.opts = FieldOpts { init: false, repr: false, compare: false, by_name: false, each: f.opts.each };
                         }
                         if !d.repr {
                             f.opts.repr = false;

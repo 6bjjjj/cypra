@@ -1429,6 +1429,7 @@ impl<'a> Lower<'a> {
             match &e.k {
                 TX::Local(l) => Some(*l),
                 TX::Field(b, ..) | TX::Unwrap(b, _) | TX::Cast(b, _) | TX::TupleGet(b, _) => root(b),
+                TX::Op("local.checked", v) => root(&v[0]),
                 _ => None,
             }
         }

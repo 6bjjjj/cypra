@@ -193,13 +193,20 @@ struct float_slice:
 struct _Type[T]:
     value: T? = None
 
-# it.close(), and the end of 'for x in f()' when the loop is left early: runs the 'finally' blocks of a generator
+# it.close(): runs the 'finally' blocks of a generator
 def _iter_close(it):
     if __iter_suspended(it):
         try:
             if __iter_throw(it, GeneratorExit()) is not None: raise RuntimeError("generator ignored GeneratorExit")
         except (GeneratorExit, StopIteration): pass
     else: __iter_finish(it)
+# The same for a generator that nobody holds any more, see check/closing.rs: as in Python, what its 'finally' blocks raise is only reported
+def _iter_drop(it):
+    if __iter_suspended(it):
+        try:
+            if __iter_throw(it, GeneratorExit()) is not None: raise RuntimeError("generator ignored GeneratorExit")
+        except (GeneratorExit, StopIteration): pass
+        except BaseException as e: eprint(f"Exception ignored in: <generator object>\n{type(e)}: {e}")
 # it.throw(e): the next value of the generator after e was raised where it waits
 def _iter_throw(it, e):
     r = __iter_throw(it, e)
@@ -209,6 +216,21 @@ def _iter_throw(it, e):
 # iter(list)
 def _iter(xs):
     for x in xs:
+        yield x
+
+# iter(dict) and iter(set): what is put in or taken out from now on is an error at the next element
+def _iter_dict(d):
+    n = len(d)
+    __begin()
+    if len(d) != n: raise RuntimeError("dictionary changed size during iteration")
+    for k in d:
+        yield k
+
+def _iter_set(s):
+    n = len(s)
+    __begin()
+    if len(s) != n: raise RuntimeError("Set changed size during iteration")
+    for x in s:
         yield x
 
 # Adapts an object with __next__ (which raises StopIteration at the end) to a loop source.
@@ -256,6 +278,11 @@ def _star_wrong(n: int, need: int, most: int, f: str, missing: str, dup: str, fi
     k = len(names)
     text = names[0] if k == 1 else f"{names[0]} and {names[1]}" if k == 2 else ", ".join(names[:-1]) + f", and {names[-1]}"
     raise TypeError(f"{f}() missing {k} required positional argument{'' if k == 1 else 's'}: {text}")
+# f(**kw) when names came into kw that nobody knew while compiling
+def _only_names(kw, names: str, f: str) -> bool:
+    for k in kw:
+        if k not in names.split(","): raise TypeError(f"{f}() got an unexpected keyword argument '{k}'")
+    return True
 def _not_in_tuple() -> int: raise ValueError("tuple.index(x): x not in tuple")
 def _span(n: int, start: int, end: int) -> (int, int):
     a = max(start + n, 0) if start < 0 else start
@@ -292,20 +319,27 @@ def _str_endswith(s: str, suffix: str, start: int = 0, end: int = 92233720368547
     return a <= c and s[c:b] == suffix
 
 def _str_partition(s: str, sep: str) -> (str, str, str):
+    if not sep: raise ValueError("empty separator")
     i = s.find(sep)
     if i < 0:
         return (s, "", "")
     return (s[:i], sep, s[i + len(sep):])
 
 def _str_rpartition(s: str, sep: str) -> (str, str, str):
+    if not sep: raise ValueError("empty separator")
     i = s.rfind(sep)
     if i < 0:
         return ("", "", s)
     return (s[:i], sep, s[i + len(sep):])
 
+# Can two places of this text overlap, as those of "aa" in "aaa"? Then it matters from which end somebody looks for them.
+def _overlaps(sep: str) -> bool:
+    n = len(sep)
+    return any(sep[k:] == sep[:n - k] for k in range(1, n))
 def _str_rsplit(s: str, sep: str? = None, maxsplit: int = -1) -> list[str]:
     if maxsplit < 0:
-        return s.split(sep)
+        if sep is None or not _overlaps(sep): return s.split(sep)
+        maxsplit = len(s)
     out: list[str] = []
     if sep is not None:
         if sep == "":
@@ -494,7 +528,7 @@ def _fmt_one(a: _FormatArg, conv: str, spec: str) -> str:
         case Whole(n): return f"{n:{spec}}" if not conv else f"{str(n):{spec}}"
         case Truth(b): return _format_bool(b, spec) if not conv else f"{str(b):{spec}}"
         case Real(x): return f"{x:{spec}}" if not conv else f"{str(x):{spec}}"
-        case Text(s, r, _): return f"{r if conv == 'r' else s:{spec}}"
+        case Text(s, r, _): return f"{r if conv == 'r' else _ascii(r) if conv == 'a' else s:{spec}}"
 def _format_text(f: str, args: list[_FormatArg], names: list[str], values: list[_FormatArg]) -> str:
     out: list[str] = []
     auto = 0
@@ -539,75 +573,120 @@ def _format_text(f: str, args: list[_FormatArg], names: list[str], values: list[
 def _percent(f: str, args: list[_FormatArg], names: list[str] = [], mapping: int = 0) -> str:
     out: list[str] = []
     named = False                                       # behind %(a)s nothing without a name can follow
-    used = 0
+    used = len(names)                                   # behind the values that have names
     i = 0
-    while i < len(f):
-        c = f[i]
-        i += 1
-        if c != "%" or f[i:i + 1] == "%":
-            out.append(c)
-            if c == "%": i += 1
+    while True:
+        at = i
+        while at < len(f) and f[at] != "%": at += 1
+        if at > i: out.append(f[i:at])
+        if at == len(f): break
+        i = at + 1
+        if f[i:i + 1] == "%":
+            out.append("%")
+            i += 1
             continue
         name = ""
         if f[i:i + 1] == "(":
-            end = f.index(")", i)
+            end = f.find(")", i)
+            if end < 0: raise ValueError("incomplete format key")
             name = f[i + 1:end]
             i = end + 1
-        start = i
-        while i < len(f) and f[i] in "-+ 0#123456789.": i += 1
-        if i >= len(f): raise ValueError("incomplete format")
-        spec, kind = f[start:i], f[i]
-        i += 1
-        flags = spec[:len(spec) - len(spec.lstrip("-+ 0#"))]
-        rest = spec[len(flags):]
-        if name:
-            named = True
             if mapping < 2: raise TypeError("list indices must be integers or slices, not str" if mapping else "format requires a mapping")
             if name not in names: raise KeyError(name)
-            a = args[names.index(name)]
-        else:
-            if named or used >= len(args) - len(names): raise TypeError("not enough arguments for format string")
-            a = args[len(names) + used]                 # behind the values that have names
+            named = True
+        start = i
+        while i < len(f) and f[i] in "-+ 0#": i += 1
+        flags = f[start:i]
+        easy = flags == "" or len(flags) == 1 and flags != "-"      # what stands there is a format specification as it is
+        wide, digits = -1, -1
+        if f[i:i + 1] == "*":
+            easy = False
+            wide = _star_arg(args, used, named)
             used += 1
-        if kind in "sr":
-            out.append(_fmt_one(a, kind, ("<" if "-" in flags else ">") + rest if rest else ""))
+            i += 1
+            if wide < 0: flags, wide = flags + "-", -wide
+        else:
+            while i < len(f) and "0" <= f[i] <= "9":
+                wide = max(wide, 0) * 10 + ord(f[i]) - 48
+                i += 1
+        if f[i:i + 1] == ".":
+            i += 1
+            if f[i:i + 1] == "*":
+                easy = False
+                digits = max(_star_arg(args, used, named), 0)
+                used += 1
+                i += 1
+            else:
+                while i < len(f) and "0" <= f[i] <= "9":
+                    digits = max(digits, 0) * 10 + ord(f[i]) - 48
+                    i += 1
+                if digits < 0: easy, digits = False, 0
+        spec = f[start:i] if easy else ""
+        while i < len(f) and f[i] in "hlL": i += 1
+        if i >= len(f): raise ValueError("incomplete format")
+        kind = f[i]
+        i += 1
+        if name: a = args[names.index(name)]
+        else:
+            a = _next_arg(args, used, named)
+            used += 1
+        if kind in "sra":
+            text = _fmt_one(a, "" if kind == "s" else kind, "")
+            if digits >= 0: text = text[:digits]
+            out.append(text if wide < 0 else _padded("", text, flags, wide, False))
             continue
         match a:                                        # True is text for %s and %r only
             case Truth(b): a = _FormatArg.Whole(1 if b else 0)
             case _: pass
-        head = "<" if "-" in flags and rest else ""
-        head += "+" if "+" in flags else " " if " " in flags else ""
-        head += ("#" if "#" in flags else "") + ("0" if "0" in flags and "-" not in flags else "")
+        if kind not in "diuxXoceEfFgG": raise ValueError(f"unsupported format character '{kind}' ({hex(ord(kind))}) at index {i - 1}")
         match a:
             case Whole(n):
-                if kind in "diuxXo" and "." in rest: out.append(_whole_digits(n, flags, rest, kind))
-                elif kind in "diu": out.append(f"{n:{head + rest}d}")
-                elif kind in "xXo": out.append(f"{n:{head + rest + kind}}")
-                elif kind == "c": out.append(chr(n))
-                else: out.append(f"{float(n):{head + rest + kind}}")
+                if kind == "c": out.append(_padded("", chr(n), flags, wide, False))
+                elif kind in "eEfFgG": out.append(f"{float(n):{(spec if easy else _spec_of(flags, wide, digits)) + kind}}")
+                elif digits >= 0: out.append(_whole_digits(n, flags, wide, digits, kind))
+                else: out.append(f"{n:{(spec if easy else _spec_of(flags, wide, -1)) + ('d' if kind in 'iu' else kind)}}")
             case Truth(_): pass
             case Real(x):
-                if kind in "diu": out.append(f"{int(x):{head + rest}d}")
-                elif kind in "xXoc": raise TypeError(f"%{kind} format: an integer is required, not float" if kind != "c" else "%c requires int or char")
-                else: out.append(f"{x:{head + rest + kind}}")
+                if kind in "eEfFgG": out.append(f"{x:{(spec if easy else _spec_of(flags, wide, digits)) + kind}}")
+                elif kind in "diu": out.append(_whole_digits(int(x), flags, wide, digits, kind))
+                else: raise TypeError(f"%{kind} format: an integer is required, not float" if kind != "c" else "%c requires int or char")
             case Text(s, _, t):
                 if kind != "c": raise TypeError(f"%{kind} format: {'an integer' if kind in 'xXo' else 'a real number'} is required, not {t}" if kind not in "eEfFgG" else f"must be real number, not {t}")
                 if t != "str" or len(s) != 1: raise TypeError("%c requires int or char")
-                out.append(s)
+                out.append(_padded("", s, flags, wide, False))
     if used < len(args) and mapping == 0: raise TypeError("not all arguments converted during string formatting")
     return "".join(out)
-
-# "%8.3d": at least three digits
-def _whole_digits(n: int, flags: str, rest: str, kind: str) -> str:
-    width, _, digits = rest.partition(".")
-    least, wide = int(digits) if digits else 0, int(width) if width else 0
+def _next_arg(args: list[_FormatArg], used: int, named: bool) -> _FormatArg:
+    if named or used >= len(args): raise TypeError("not enough arguments for format string")
+    return args[used]
+# The width or the precision for a * in the format
+def _star_arg(args: list[_FormatArg], used: int, named: bool) -> int:
+    match _next_arg(args, used, named):
+        case Whole(n): return n
+        case Truth(b): return 1 if b else 0
+        case _: raise TypeError("* wants int")
+def _padded(sign: str, s: str, flags: str, wide: int, number: bool) -> str:
+    if "-" in flags: return (sign + s).ljust(wide)
+    if number and "0" in flags: return sign + s.rjust(wide - len(sign), "0")
+    return (sign + s).rjust(wide)
+# "%8.3d": at least three digits. A width or a precision of -1 is none.
+def _whole_digits(n: int, flags: str, wide: int, digits: int, kind: str) -> str:
     s = f"{n:x}" if kind == "x" else f"{n:X}" if kind == "X" else f"{n:o}" if kind == "o" else str(n)
     sign = "-" if n < 0 else "+" if "+" in flags else " " if " " in flags else ""
     if n < 0: s = s[1:]
     if "#" in flags and kind in "xXo": sign += "0" + kind
-    s = s.rjust(least, "0")
-    if "0" in flags and "-" not in flags: s = s.rjust(wide - len(sign), "0")
-    return (sign + s).ljust(wide) if "-" in flags else (sign + s).rjust(wide)
+    return _padded(sign, s.rjust(digits, "0"), flags, wide, True)
+# The same flags, width and precision in a format specification
+def _spec_of(flags: str, wide: int, digits: int) -> str:
+    left = "-" in flags
+    head = ("<" if left and wide >= 0 else "") + ("+" if "+" in flags else " " if " " in flags else "") + ("#" if "#" in flags else "")
+    if wide >= 0: head += ("0" if "0" in flags and not left else "") + str(wide)
+    return head + f".{digits}" if digits >= 0 else head
+# "%*d" % (n, x): the head of the format specification and the width; a negative one means left. "%.*f": a negative precision is none at all.
+def _star_width(n: int, left: str, right: str) -> str: return left + str(-n) if n < 0 else right + str(n)
+def _star_digits(n: int) -> str: return str(max(n, 0))
+def _whole_format(n: int, flags: str, wide: int, digits: int, kind: str) -> str:
+    return _whole_digits(n, flags + "-", -wide, digits, kind) if wide < 0 else _whole_digits(n, flags, wide, digits, kind)
 
 # round(int, digits): half to even, like Python
 def _round_int(v: int, digits: int) -> int:
@@ -881,7 +960,11 @@ def _num_as_integer_ratio(x) -> (int, int):
     else: return (int(x), 1)
 def _num_conjugate(x): return x
 # A bool with a format spec is a number, but with an empty one, which may only be known while the program runs, it is the text True or False
-def _format_bool(v: bool, spec: str) -> str: return f"{1 if v else 0:{spec}}" if spec else str(v)
+def _format_bool(v: bool, spec: str) -> str: return f"{int(v):{spec}}" if spec else str(v)
+# Classes without a __format__ take no specification
+def _format_object(x, spec: str) -> str:
+    if spec: raise TypeError(f"unsupported format string passed to {'tuple' if isinstance(x, vartuple) else _bare_name(str(type(x)))}.__format__")
+    return str(x)
 def _num_to_bytes(x: int, length: int = 1, byteorder: str = "big", signed: bool = False) -> list[u8]:
     if x < 0 and not signed: raise OverflowError("can't convert negative int to unsigned")
     if length < 8 and (x >= 1 << length * 8 - (1 if signed else 0) or x < -(1 << max(length * 8 - 1, 0))): raise OverflowError("int too big to convert")
@@ -1027,7 +1110,9 @@ def _bytes_split(b: list[u8], sep: list[u8]? = None, maxsplit: int = -1) -> list
     out.append(b[at:])
     return out
 def _bytes_rsplit(b: list[u8], sep: list[u8]? = None, maxsplit: int = -1) -> list[list[u8]]:
-    if maxsplit < 0: return _bytes_split(b, sep)
+    if maxsplit < 0:
+        if sep is None: return _bytes_split(b)
+        maxsplit = len(b)                   # not split(): places of the separator may overlap
     out: list[list[u8]] = []
     end = len(b)
     if sep is None:                         # at runs of white space, which also disappears at both ends

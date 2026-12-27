@@ -188,7 +188,26 @@ impl Checker {
                 if let Some(r) = self.method_on_copy(fx, f, args, sp)? {
                     return Ok(r);
                 }
+                // type(x).m(): the static method of the class of x
+                if let EK::Call(g, a) = &b.kind {
+                    if let ([Arg { name: None, star: false, value }], EK::Name(t)) = (&a[..], &g.kind) {
+                        if t == "type" && !fx.names.contains_key(t) {
+                            let x = self.value(fx, value, None)?;
+                            if self.adt(x.ty).is_some() && self.find_method(x.ty, m)?.is_some_and(|m| m.def.has_decorator("staticmethod")) {
+                                return self.method_call(fx, x, m, args, want, sp);
+                            }
+                        }
+                    }
+                }
                 let recv = self.value(fx, b, None)?;
+                // `if hasattr(x, "m"): x.m()` where only classes below the type of x have it
+                if self.was_asked(fx, b, m) && (self.name_below(recv.ty, m) || self.asks(fx, recv.ty)) && !self.has_name(recv.ty, m)? {
+                    return if self.below_defines(self.adt(recv.ty).unwrap().0, m) { self.method_call(fx, recv, &format!("$any {m}"), args, want, sp) } else {
+                        let f = self.send(fx, recv, &format!("$get {m}"), vec![], sp)?;
+                        if self.t.sh(f.ty) == NEVER { Ok(f) } else { self.call_value(fx, f, args, sp) }
+                    };
+                }
+                let recv = self.still(recv, m)?;
                 // "x".maketrans(a, b), {}.fromkeys(xs): methods that belong to the type; the value is evaluated and is no argument
                 let known = if matches!(m.as_str(), "maketrans" | "fromkeys" | "from_bytes" | "fromhex") { self.t.settle(recv.ty) } else { recv.ty };
                 let owner = match (m.as_str(), self.t.k(known)) {
@@ -244,6 +263,9 @@ impl Checker {
             _ => {}
         }
         let v = self.expr(fx, f, None)?;
+        if self.only_below(v.ty, "__call__") && self.was_asked(fx, f, "__call__") {
+            return self.method_call(fx, v, "$any __call__", args, want, sp);
+        }
         self.call_value(fx, v, args, sp)
     }
 
@@ -956,6 +978,16 @@ impl Checker {
             let v = self.member(fx, recv, name, sp)?;
             return self.call_value_args(fx, v, args, sp);
         };
+        // a static or class method that a subclass has as well, or that looks at its class: that of the object
+        if let (true, Some((c, _))) = (m.def.has_decorator("staticmethod"), self.adt(recv.ty)) {
+            let simple = |d: &FuncDef| d.tparams.is_empty() && d.params.iter().all(|p| !p.star);
+            let below = self.below(c);
+            let looks = !below.is_empty() && attrs::cls_name(&m.def).is_some_and(|n| syntax::free_names(&m.def).contains(n));
+            let all: Vec<Rc<FuncDef>> = below.into_iter().filter_map(|k| self.class_def(k).methods.iter().find(|x| x.name == name).cloned()).collect();
+            if (looks || !all.is_empty()) && simple(&m.def) && all.iter().all(|d| simple(d)) && self.class_def(c).tparams.is_empty() {
+                return self.method_call_args(fx, recv, &format!("$static {name}"), args, want, sp);
+            }
+        }
         let mut m = m;
         let args = self.expected_arg(fx, &m.def, args, want, sp)?;
         let (def, args, first) = self.spread_def(fx, &m.def, !m.def.has_decorator("staticmethod") as usize, args, sp)?;
@@ -1531,7 +1563,16 @@ impl Checker {
                     let fields = self.class_insts[pi].fields.clone();
                     let env = self.class_env(p);
                     let (mut pre, vals) = self.field_values(fx, p, &self.t.show(p), &fields, &env, ast_args(args), sp, sp)?;
-                    for (i, (f, v)) in fields.iter().zip(vals).enumerate().filter(|(_, (_, v))| !matches!(v.k, TX::Op("unset", _))) {
+                    // A class without __init__ has none that stores the values of its body again: they are there since the start of this __init__
+                    let (mut data, mut at) = (fx.init_of.is_none() || args.iter().any(|a| a.star), self.adt(p).map(|x| x.0));
+                    while let Some(c) = at {
+                        data |= self.class_def(c).data.is_some() || self.class_def(c).named;
+                        at = self.base_of(c);
+                    }
+                    let by_place = fields.iter().filter(|f| f.opts.init && !f.opts.by_name && f.ty != PTR && !(f.late && f.default.is_none())).take(args.iter().filter(|a| a.name.is_none()).count());
+                    let given: HashSet<&str> = by_place.map(|f| f.name.as_str()).chain(args.iter().filter_map(|a| a.name.as_deref())).collect();
+                    let stays = |f: &FieldInfo| !data && f.default.is_some() && !given.contains(f.name.as_str());
+                    for (i, (f, v)) in fields.iter().zip(vals).enumerate().filter(|(_, (f, v))| !matches!(v.k, TX::Op("unset", _)) && !stays(f)) {
                         let place = te(TX::Field(bx(me.clone()), i as u32, false), f.ty, sp);
                         pre.push(TS { k: SX::Set(place, v), sp });
                     }

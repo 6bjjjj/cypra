@@ -454,6 +454,19 @@ impl Gen<'_> {
                 }
                 self.seq_all(v, |_, x| format!("(((CyObj*){})->tid == ((CyObj*){})->tid)", x[0], x[1]))
             }
+            // is the class of the first object below that of the second one, and is it asked first? See check/special.rs
+            "type.below" => {
+                let TX::Str(m) = &v[2].k else { unreachable!() };
+                if self.bare_class(t0) || self.bare_class(v[1].ty) {
+                    return self.seq_all(&v[..2], |_, x| format!("((void){}, (void){}, false)", x[0], x[1]));
+                }
+                let f = self.below_fn(v[1].ty, m);
+                self.seq_all(&v[..2], |_, x| format!("{f}(((CyObj*){})->tid, ((CyObj*){})->tid)", x[0], x[1]))
+            }
+            "hash.id" => {
+                let x = self.ex(&v[0]);
+                if self.bare_class(t0) { format!("((i64)cy_mix((u64)(uintptr_t){x}))") } else { format!("((i64)cy_hash_id({x}))") }
+            }
             "zero" => {
                 let (ct, z) = (self.cty(e.ty), self.zero(e.ty));
                 if z == "0" { format!("(({ct})0)") } else { format!("(({ct}){{0}})") }
@@ -467,7 +480,12 @@ impl Gen<'_> {
                 let ask = v.get(1).map(|x| format!("(void)({}); ", self.ex(x))).unwrap_or_default();
                 let flag = match v[0].k {
                     TX::Local(l) => self.mark(l).replace("true", "false"),
-                    TX::Global { id, .. } if self.c.globals[id as usize].needs_flag => format!("set_g{id} = false; "),
+                    TX::Global { id, .. } if self.c.globals[id as usize].needs_flag => {
+                        // whoever reads a reference looks at itself, see ex_value
+                        let t = self.c.globals[id as usize].ty;
+                        let gone = if (self.is_ptr(t) || self.is_text(t)) && !matches!(self.k(t), TyK::Opt(_)) { format!("g{id} = {}; ", self.none(t)) } else { String::new() };
+                        format!("set_g{id} = false; {gone}")
+                    }
                     _ => String::new(),
                 };
                 format!("({{ {ask}{flag}(void)0; }})")
@@ -492,7 +510,7 @@ impl Gen<'_> {
             }
             "never" => {
                 let x = self.ex(&v[0]);
-                if matches!(self.k(e.ty), TyK::Unit) {
+                if matches!(self.k(e.ty), TyK::Unit | TyK::Never) {
                     return format!("({{ {x}; __builtin_unreachable(); }})");
                 }
                 let (ct, t) = (self.cty(e.ty), self.tmp());
@@ -984,6 +1002,12 @@ impl Gen<'_> {
                 let (bn, _) = self.boxed(e.ty);
                 format!("(({bn}*)cy_task_join({x}, {loc}))->v")
             }
+            "deep.copy" => {
+                let (bn, tid) = self.boxed(t0);
+                let (x, ct, own) = (self.ex(&v[0]), self.cty(t0), self.own_copy());
+                let t = self.tmp();
+                format!("({{ {ct} v{t} = {x}; {bn}* {t} = cy_alloc(sizeof({bn}), {tid}); {t}->v = v{t}; (({bn}*)cy_deep_copy((CyObj*){t}, {own}))->v; }})")
+            }
             "chan.send" => {
                 let (bn, tid) = self.boxed(elem);
                 let ct = self.cty(elem);
@@ -1062,6 +1086,7 @@ impl Gen<'_> {
             }
             TyK::Py => format!("cy_sb_str({sb}, cy_py_format({y}, {sp}, {loc})); "),
             TyK::Int(IntK::U64) => format!("cy_fmt_u64({sb}, {y}, {sp}, {loc}); "),
+            TyK::Int(_) if matches!(&v.k, TX::Num(x) if self.c.t.sh(x.ty) == BOOL) => format!("cy_fmt_bool({sb}, {y}, {sp}, {loc}); "),
             TyK::Int(_) => format!("cy_fmt_i64({sb}, {y}, {sp}, {loc}); "),
             TyK::F64 | TyK::F32 => format!("cy_fmt_f64({sb}, {y}, {sp}, {loc}); "),
             TyK::Str => format!("cy_fmt_str({sb}, {y}, {sp}, {loc}); "),

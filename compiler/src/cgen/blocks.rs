@@ -378,7 +378,7 @@ impl Gen<'_> {
                 self.f.loose.as_mut().unwrap().fits = small.convs.iter().map(|e| *e as *const TE).collect();
                 let mut calm = String::new();
                 self.write_blocks(&mut calm, id, &sc, &vars, &counters, &saved, pre, steps, b, room, Some(&small));
-                if !["e", "g", "j"].iter().any(|x| calm.contains(&format!("{x}{id} |="))) {
+                if !["e", "ng", "j"].iter().any(|x| calm.contains(&format!("{x}{id} |="))) {
                     writeln!(text, "{{\n{front}if (r{id}) {calm}}}").unwrap();
                 }
                 self.f.loose.as_mut().unwrap().fits.clear();
@@ -557,9 +557,9 @@ impl Gen<'_> {
                 None => {}
             }
         }
-        let noted: Vec<String> = ["g", "e", "j"].iter().map(|x| format!("{x}{id}")).filter(|x| body.contains(&format!("{x} |="))).collect();
+        let noted: Vec<String> = ["ng", "e", "j"].iter().map(|x| format!("{x}{id}")).filter(|x| body.contains(&format!("{x} |="))).collect();
         for x in &noted {
-            writeln!(o, "{} {x} = 0;", if x.starts_with('g') { "u64" } else { "u32" }).unwrap();
+            writeln!(o, "{} {x} = 0;", if x.starts_with("ng") { "u64" } else { "u32" }).unwrap();
         }
         if collects {
             writeln!(o, "u64 m{id} = 0;").unwrap();

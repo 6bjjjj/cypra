@@ -160,12 +160,12 @@ impl Gen<'_> {
             TX::Local(_) | TX::Int(_) | TX::Float(_) | TX::Bool(_) => true,
             TX::Num(x) | TX::Not(x) | TX::Neg(x) => self.only_numbers_in(x),
             TX::Bin(_, a, b) | TX::Cmp(_, a, b) | TX::And(a, b) | TX::Or(a, b) => self.only_numbers_in(a) && self.only_numbers_in(b),
-            TX::Index(_, i) => matches!(apart::root(e), Some((_, true))) && apart::numbers(i).into_iter().all(|x| self.only_numbers_in(x)),
+            TX::Index(_, i) => matches!(depend::root(e), Some((_, true))) && depend::numbers(i).into_iter().all(|x| self.only_numbers_in(x)),
             _ => false,
         }
     }
 }
 /// `f` for the numbers of every index in `e`, also of those inside of an index
 fn each_index(e: &TE, f: &mut dyn FnMut(&TE)) {
-    each_expr(e, &mut |x| if let TX::Index(_, i) = &x.k { apart::numbers(i).into_iter().for_each(&mut *f) });
+    each_expr(e, &mut |x| if let TX::Index(_, i) = &x.k { depend::numbers(i).into_iter().for_each(&mut *f) });
 }

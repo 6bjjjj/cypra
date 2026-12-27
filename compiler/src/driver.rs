@@ -237,22 +237,23 @@ pub fn find_cc() -> Result<(String, String), String> {
 fn probe_cc() -> Result<(String, String), String> {
     let list = match std::env::var("CYPRA_CC") {
         Ok(c) => vec![c],
-        Err(_) => vec!["gcc".into(), "cc".into()],
+        Err(_) => vec!["gcc".into(), "cc".into(), "clang".into()],
     };
-    let mut clang = None; // on a Mac, for example, `gcc` is one
+    let mut clang = None; // GCC comes first where both are there; on a Mac, for example, `gcc` is Clang
     for c in &list {
         if let Ok(o) = Command::new(c).arg("--version").output() {
             if o.status.success() {
                 let v = String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").to_string();
                 if v.contains("clang") {
-                    clang = Some(c);
+                    clang.get_or_insert((c.clone(), v));
                     continue;
                 }
                 return Ok((c.clone(), v));
             }
         }
     }
-    let why = clang.map_or_else(|| format!("no C compiler found (tried {})", list.join(", ")), |c| format!("{c} is Clang, which Cypra cannot use yet"));
+    if let Some(c) = clang { return Ok(c); }
+    let why = format!("no C compiler found (tried {})", list.join(", "));
     Err(format!(
         "{why}.\nCypra uses GCC to produce machine code. Install it:\n  Windows:  winget install BrechtSanders.WinLibs.POSIX.UCRT\n  Debian:   sudo apt install gcc\n  macOS:    brew install gcc (untested)\nor set CYPRA_CC to its path."
     ))
@@ -505,21 +506,25 @@ fn write_if_new(p: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, p)
 }
 
+/// Is the C compiler Clang? It has other names for some options, and other faults.
+fn is_clang() -> bool { find_cc().is_ok_and(|(_, v)| v.contains("clang")) }
+
 fn opt_flags(f: &Flags) -> Vec<&'static str> {
     let mut v = vec!["-std=gnu17", "-w", "-fno-math-errno", "-ffp-contract=off"];
+    let gcc = !is_clang();
     // gcc 16.2 miscompiles functions merged by this pass when it then specialises them (build a 40-line C file to see it)
-    v.push("-fno-ipa-icf");
+    if gcc { v.push("-fno-ipa-icf"); }
     // It exchanges loops only around code that would become vectors without it: found in none of 64 programs, but it made a loop over pixels 4 times slower.
-    v.push("-fno-loop-interchange");
+    if gcc { v.push("-fno-loop-interchange"); }
     // and this one loses values of a parameter that two callers pass on through `if (n < 0) n = 0`: loops up to n end too early (-O2 is enough,
     // see tests/lang/py_clamped.cyp)
-    v.push("-fno-ipa-bit-cp");
+    if gcc { v.push("-fno-ipa-bit-cp"); }
     // The same instructions can take half as long again only because they begin at another address, which changes with every edit anywhere in a program:
     // measured with draw.line, 4380 and 6543 ns.
     v.extend(["-falign-functions=64", "-falign-loops=32"]);
     // From version 14 on gcc refuses pointers of different types, such as two that differ only in where a `const` stands. That is a fault of ours, but no
-    // reason to refuse a program. The tests ask every version for the refusal.
-    if std::env::var_os("CYPRA_STRICT").is_none() { v.push("-Wno-incompatible-pointer-types"); } else {
+    // reason to refuse a program. The tests ask every version of gcc for the refusal.
+    if !gcc || std::env::var_os("CYPRA_STRICT").is_none() { v.push("-Wno-incompatible-pointer-types"); } else {
         v.retain(|o| *o != "-w");
         v.extend(["-Werror=incompatible-pointer-types", "-Werror=int-conversion", "-Werror=implicit-function-declaration"]);
     }

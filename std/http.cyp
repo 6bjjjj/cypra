@@ -670,7 +670,8 @@ class Server:
             except OSError:
                 if self._listener.is_open(): continue
                 return
-            spawn _serve(c, _Shared(self._routes, self.max_body, self.timeout, self._on_error))
+            try: spawn _serve(c, _Shared(self._routes, self.max_body, self.timeout, self._on_error))
+            except (RuntimeError, MemoryError): c.close()      # the system gives no further thread: this client goes, the server stays
     def close(self): self._listener.close()
     @property
     def url(self) -> str: return f"http://{self.host if self.host else 'localhost'}:{self.port}"

@@ -2685,6 +2685,7 @@ typedef struct Spec {
   char fill[4]; int nfill;
   char align, sign;      /* 0 = not given (align then has the default of the type) */
   bool alt, no_neg_zero;
+  const char* object;    /* the name of the type of the value, for errors */
   char group;            /* 0, ',' or '_' */
   u32 type;              /* 0 = not given */
 } Spec;
@@ -2710,7 +2711,7 @@ static void parse_spec(CyS spec, Spec* f, char align, char type, const char* obj
   const Txt t = OPEN(spec);
   const char *p = t.p, *end = p + t.n;
   int k;
-  *f = (Spec){ .width = -1, .prec = -1, .fill = " ", .nfill = 1, .align = align };
+  *f = (Spec){ .width = -1, .prec = -1, .fill = " ", .nfill = 1, .align = align, .object = object };
 #define IS_ALIGN(c) ((c) == '<' || (c) == '>' || (c) == '=' || (c) == '^')
   bool filled = false, aligned = false;
   if (p < end) {
@@ -2893,7 +2894,7 @@ static void fmt_int(CySB* sb, u64 v, bool neg, const Spec* f, const CyLoc* loc) 
   int np = 0, n = 0;
   u32 type = f->type;
   if (type && strchr("eEfFgG%", (int)(type < 128 ? type : 1))) { fmt_float(sb, neg ? -(f64)v : (f64)v, f, "int", loc); return; }
-  if (type && !strchr("bcdoxXn", (int)(type < 128 ? type : 1))) bad_type(loc, type, "int");
+  if (type && !strchr("bcdoxXn", (int)(type < 128 ? type : 1))) bad_type(loc, type, f->object);
   if (f->prec >= 0) bad_spec(loc, "Precision not allowed in integer format specifier");
   if (f->no_neg_zero) bad_spec(loc, "Negative zero coercion (z) not allowed in integer format specifier");
   if (type == 'c') {
@@ -2950,6 +2951,11 @@ CY_FUNC_FN(void, cy_fmt_i64, CY_V(CySB*, sb), CY_V(i64, v), CY_S(spec), CY_V(con
   Spec f;
   parse_spec(spec, &f, '>', 'd', "int", loc);
   fmt_int(sb, magnitude(v), v < 0, &f, loc);
+}
+CY_FUNC_FN(void, cy_fmt_bool, CY_V(CySB*, sb), CY_V(i64, v), CY_S(spec), CY_V(const CyLoc*, loc)) { /* the number 0 or 1; only an error says that it is a bool */
+  Spec f;
+  parse_spec(spec, &f, '>', 'd', "bool", loc);
+  fmt_int(sb, magnitude(v), false, &f, loc);
 }
 CY_FUNC_FN(void, cy_fmt_u64, CY_V(CySB*, sb), CY_V(u64, v), CY_S(spec), CY_V(const CyLoc*, loc)) {
   if (spec.b == CY_S_TAG(0)) { cy_sb_u64(sb, v); return; }

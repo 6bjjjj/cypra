@@ -113,7 +113,7 @@ def cmp_to_key(compare): return lambda x: _Keyed(x, compare)
 # @wraps(f) is accepted above a wrapper; a function has no attributes to copy, so it does nothing.
 def wraps(f): return lambda g: g
 def update_wrapper(wrapper, wrapped): return wrapper
-# Above a class with __lt__ and __eq__: Cypra derives the other comparisons of every class from them.
+# Above a class with __eq__ and one of < <= > >=: the compiler adds the other three, which call these two as in Python. Without it, `a <= b` is `not b < a`.
 def total_ordering(cls): return cls
 # Above a method; it belongs to the language, like @property.
 def cached_property(func): return func

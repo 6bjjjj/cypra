@@ -1,0 +1,15 @@
+exit 0
+no
+1
+KeyError 'only reported'
+the first one
+Exception ignored in: <generator object>
+KeyError: 'only reported'
+Exception ignored in: <generator object>
+SystemExit: 3
+Exception ignored in: <generator object>
+RuntimeError: generator ignored GeneratorExit
+Exception ignored in: <generator object>
+KeyError: 'only reported'
+Exception ignored in: <generator object>
+KeyError: 'only reported'

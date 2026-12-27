@@ -53,10 +53,16 @@ fn add(c: &mut ClassDef, fs: Vec<Rc<FuncDef>>) {
 /// @cached_property: `f` calculates the value when the property is read for the first time, a hidden field keeps it.
 pub fn cached_property(c: &mut ClassDef, f: Rc<FuncDef>) -> Rc<FuncDef> {
     let (n, sp) = (f.name.clone(), f.span);
-    let opts = FieldOpts { init: false, repr: false, compare: false, by_name: false };
-    c.fields.push(Field { name: format!("_have_{n}"), ty: None, default: Some(ex(EK::None, sp)), span: sp, opts, shared: false, typed: false });
+    let opts = FieldOpts { init: false, repr: false, compare: false, by_name: false, each: false };
+    let field = |name: String, d: EK| Field { name, ty: None, default: Some(ex(d, sp)), span: sp, opts, shared: false, typed: false };
+    c.fields.push(field(format!("_have_{n}"), EK::None));
     c.methods.push(Rc::new(FuncDef { name: format!("_make_{n}"), decorators: vec![], ..(*f).clone() }));
-    let src = format!("@property\ndef {n}(self):\n    v = self._have_{n}\n    if v is None:\n        v = self._make_{n}()\n        self._have_{n} = v\n    return v\n");
+    // a value that may be None itself does not say whether it is known
+    let (test, mark) = if f.ret.as_ref().is_some_and(|t| !matches!(&t.kind, TK::Opt(_))) { (String::new(), String::new()) } else {
+        c.fields.push(field(format!("_have_{n}_"), EK::Bool(false)));
+        (format!("        if __optional(self._make_{n}()):\n            if self._have_{n}_: return None\n"), format!("        if __optional(self._make_{n}()): self._have_{n}_ = True\n"))
+    };
+    let src = format!("@property\ndef {n}(self):\n    v = self._have_{n}\n    if v is None:\n{test}        v = self._make_{n}()\n        self._have_{n} = v\n{mark}    return v\n");
     methods(&src, sp).remove(0)
 }
 /// A method without annotations that gives one value for each member.
@@ -146,6 +152,101 @@ pub fn finish_data(c: &mut ClassDef) {
     add(c, methods(&src, sp));
 }
 
+/// Methods that @total_ordering derives from __eq__ and the one of the four that the class has, with the same calls as in Python.
+pub fn finish_order(c: &mut ClassDef) {
+    let Some(root) = ["lt", "le", "gt", "ge"].into_iter().find(|n| c.methods.iter().any(|m| m.name == format!("__{n}__"))) else { return };
+    let src: &[(&str, &str)] = match root {
+        "lt" => &[("gt", "not self < other and self != other"), ("le", "self < other or self == other"), ("ge", "not self < other")],
+        "le" => &[("ge", "not self <= other or self == other"), ("lt", "self <= other and self != other"), ("gt", "not self <= other")],
+        "gt" => &[("lt", "not self > other and self != other"), ("ge", "self > other or self == other"), ("le", "not self > other")],
+        _ => &[("le", "not self >= other or self == other"), ("gt", "self >= other and self != other"), ("lt", "not self >= other")],
+    };
+    let src: String = src.iter().map(|(n, e)| format!("def __{n}__(self, other): return {e}\n")).collect();
+    add(c, methods(&src, c.span));
+}
+
+/// Python evaluates `n = START * 2` in a class body once, when it makes the class. A field with a default value evaluates it for every object, which is the same as long
+/// as nothing in it can change. Otherwise a variable of the module keeps the value. (What is no field but belongs to the class, see check/attrs.rs, is kept once anyway.)
+/// A field with a type gets its value anew for every object in Cypra; only in a program of Python (`python`) it does not.
+pub fn once_defaults(stmts: Vec<Stmt>, python: bool) -> Vec<Stmt> {
+    use crate::check::syntax;
+    use std::collections::{HashMap, HashSet};
+    fn needs(e: &Expr, vars: &HashMap<String, u32>) -> bool {
+        match &e.kind {
+            EK::Name(n) => vars.get(n).is_some_and(|k| *k > 1),
+            EK::Attr(..) | EK::Index(..) => {
+                let mut root = e;
+                while let EK::Attr(b, _) | EK::Index(b, _) = &root.kind {
+                    root = b;
+                }
+                matches!(&root.kind, EK::Name(n) if vars.contains_key(n))
+            }
+            EK::Call(f, a) => !matches!(dotted(f).as_deref(), Some("float" | "int" | "str" | "bool")) || a.iter().any(|x| needs(&x.value, vars)),
+            EK::Un(_, a) | EK::Paren(a) => needs(a, vars),
+            EK::Bin(_, a, b) => needs(a, vars) || needs(b, vars),
+            EK::Tuple(v) => v.iter().any(|x| needs(x, vars)),
+            _ => false,
+        }
+    }
+    if !stmts.iter().any(|s| matches!(&s.kind, SK::Class(_))) {
+        return stmts;
+    }
+    let mut vars: HashMap<String, u32> = HashMap::new();
+    syntax::bindings(&stmts, &mut |n| *vars.entry(n.to_string()).or_default() += 1);
+    syntax::globals_of_functions(&stmts, &mut |n| *vars.entry(n.to_string()).or_default() += 2);
+    for s in &stmts {
+        if let SK::Def(f) = &s.kind {
+            vars.remove(&f.name);
+        }
+    }
+    // attributes that something assigns to an object
+    let mut set: HashSet<String> = HashSet::new();
+    fn all(b: &[Stmt], set: &mut HashSet<String>) {
+        syntax::changed(b, set);
+        for s in b {
+            match &s.kind {
+                SK::Def(f) | SK::Test(_, f) => all(f.body.as_deref().unwrap_or(&[]), set),
+                SK::Class(c) => c.methods.iter().for_each(|m| all(m.body.as_deref().unwrap_or(&[]), set)),
+                _ => {
+                    let mut subs: Vec<&[Stmt]> = vec![];
+                    syntax::each_part(s, &mut |_| {}, &mut |b| subs.push(b));
+                    subs.into_iter().for_each(|b| all(b, set));
+                }
+            }
+        }
+    }
+    all(&stmts, &mut set);
+    let mut out = vec![];
+    for mut s in stmts {
+        let SK::Class(c) = &mut s.kind else {
+            out.push(s);
+            continue;
+        };
+        let (mut before, mut behind) = (vec![], vec![]);
+        if c.tparams.is_empty() && (c.kind == ClassKind::Class || c.data.is_some() || c.named) {
+            let mut new = (**c).clone();
+            for f in new.fields.iter_mut().filter(|f| !f.shared && !f.opts.each) {
+                let assigned = set.contains(&format!(".{}", f.name));
+                let Some(d) = f.default.as_mut().filter(|d| if f.typed { python } else { assigned || crate::check::attrs::constant(d) }).filter(|d| needs(d, &vars)) else { continue };
+                let once = name(&format!("{}${}", c.name, f.name), d.span);
+                let first = if syntax::uses_name(d, &c.name) { &mut behind } else { &mut before };
+                let value = std::mem::replace(d, once.clone());
+                first.push(st(match &f.ty {
+                    Some(t) => SK::AnnAssign(once, t.clone(), Some(value)),
+                    None => SK::Assign(vec![once], value),
+                }, f.span));
+            }
+            if before.len() + behind.len() > 0 {
+                *c = Rc::new(new);
+            }
+        }
+        out.extend(before);
+        out.push(s);
+        out.extend(behind);
+    }
+    out
+}
+
 /// A named tuple: a struct with the fields in order.
 pub fn finish_named(c: &mut ClassDef) {
     let sp = c.span;
@@ -217,6 +318,7 @@ pub fn data_field(f: &mut Field) {
         match a.name.as_deref() {
             Some("default") => default = Some(a.value.clone()),
             Some("default_factory") => {
+                opts.each = true;
                 default = Some(match &a.value.kind {
                     EK::Lambda(l) if l.params.is_empty() => match &l.body.as_deref() {
                         Some([Stmt { kind: SK::Return(Some(x)), .. }]) => x.clone(),

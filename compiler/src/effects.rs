@@ -70,8 +70,39 @@ impl Summary {
 
 /// Operations whose result is an object that was in the container before.
 const TAKES_ELEMENT: &[&str] = &[
-    "list.pop", "list.pop_at", "dict.get", "dict.get_or", "dict.value", "dict.pop", "dict.pop_or", "dict.pop_opt", "dict.setdefault", "set.pop", "next", "next.opt", "never", "min2", "max2",
+    "list.pop", "list.pop_at", "dict.get", "dict.get_or", "dict.value", "dict.pop", "dict.pop_or", "dict.pop_opt", "dict.setdefault", "set.pop", "next", "next.opt", "iter.throw", "never", "min2", "max2",
 ];
+/// Operations that change their first argument.
+const CHANGES_FIRST: &[&str] = &[
+    "list.append", "list.put", "list.insert", "list.clear", "list.reverse", "list.reserve", "list.pop", "list.pop_at", "list.remove", "list.extend", "list.sort", "list.sort_by", "list.set_slice", "list.del",
+    "list.del_slice", "dict.del", "dict.pop", "dict.pop_or", "dict.pop_opt", "dict.popitem", "dict.popfirst", "dict.move", "dict.setdefault", "dict.update", "dict.clear", "set.add", "set.remove", "set.discard",
+    "set.pop", "set.clear", "set.update", "next", "next.opt", "iter.throw", "iter.finish", "file.read", "file.readline", "file.readlines", "file.write", "file.read_bytes", "file.write_bytes", "file.flush",
+    "file.close",
+];
+/// Operations that change nothing which another thread can see without order: they look, they make something new, or the runtime puts the threads in order. Together with
+/// `regions::only_reads` these are all that there are. One that is in neither list counts as changing everything that it is given: a loop is refused rather than racing unseen.
+const CHANGES_NOTHING: &[&str] = &[
+    "chan.close", "chan.new", "chan.recv", "chan.send", "chan.try", "clone", "deep.copy", "generator.begin", "generator.part", "global.set", "input", "item.size", "iter.begin", "iter.pass", "iter.suspended",
+    "open", "task.done", "task.join", "local.checked", "local.mark",
+];
+/// Does this C function of the library change the list that is its argument `k`? In doubt yes. (What a C function of the program does is not known to the compiler, SPEC section 11.)
+fn c_changes(name: &str, k: usize) -> bool {
+    match name {
+        "cyb_store16" | "cyb_store32" | "cyb_store64" | "cyb_store128" | "cyb_append" | "cyn_add" | "cyn_sub" | "cyn_mul" | "cyn_read" | "cyx_softmax" => k == 0,
+        "cyn_divmod" => k < 2,
+        "cyc_encode" | "cyx_fill" => k == 1,
+        "cyc_decode" | "cyx_add" | "cyx_copy" | "cyx_copy8" | "cyx_exp" | "cyx_gelu" | "cyx_mul" | "cyx_tanh" => k == 2,
+        "cyx_axpy" | "cyx_scale" => k == 3,
+        "cyx_quantise" => k > 4,
+        "cyx_rows_dot" | "cyx_rows_sum" => k == 7,
+        "cyx_float_panels" | "cyx_panels" => k > 10,
+        "cyr_matches" | "cyr_pages" => k != 0,
+        "cyn_line" => k > 11,
+        "cyx_argmax" | "cyx_dot" | "cyx_dot64" | "cyx_dot_u8i8" | "cyx_largest" | "cyx_skip" | "cyx_sum" | "cyx_sum64" | "cym_put" | "cyo_write" | "cys_tcp_send" | "cys_tls_send" | "cys_udp_send"
+        | "cys_spawn" | "cys_spawn_talk" | "cys_utime" | "cys_fiber_poll" => false,
+        n => !n.starts_with("cyb_load"),
+    }
+}
 
 /// The global variable that `e` is, or is a part of.
 fn root_global(cx: &Cx, e: &TE) -> Option<u32> {
@@ -97,6 +128,10 @@ struct Fx<'a> {
     links: HashMap<u32, u32>,
     /// Global variables whose objects are changed through the variable itself.
     touched: HashSet<u32>,
+    /// The loops that are looked at now belong to the library: it divides its lists between the iterations itself
+    library: bool,
+    /// Global variables in which a method changes a struct: they are not constants, whatever their type
+    in_place: HashSet<u32>,
     /// Regions of module-level code: global variables that count as local ones there
     as_locals: HashMap<u32, LocalId>,
     /// What gets into an old object does not count as shared from then on (cores.rs: nobody looks there again before the loop is over).
@@ -158,18 +193,22 @@ pub fn check(c: &mut Checker) -> Res<()> {
     if !c.uses_threads {
         return Ok(());
     }
-    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), as_locals: HashMap::new(), apart: false, values: None };
+    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), library: false, as_locals: HashMap::new(), apart: false, values: None };
     f.link_globals();
     f.find_frozen();
-    for i in 0..f.c.insts.len() {
-        if f.c.insts[i].name == "<default>" {
-            continue;
-        }
-        let mut any = false;
-        walk::deep(&f.c.insts[i].body.stmts, &mut |_| {}, &mut |s| any |= matches!(s.k, SX::ParFor { .. }));
-        if any {
-            let body = f.c.insts[i].body.clone(); // the loop may call its own function
-            f.parallel_loops(&body, i as InstId)?;
+    for library in [true, false] {
+        // the summaries of the functions depend on it
+        (f.library, f.sums) = (library, HashMap::new());
+        for i in 0..f.c.insts.len() {
+            if f.c.insts[i].name == "<default>" || f.c.modules[f.c.insts[i].module].is_std != library {
+                continue;
+            }
+            let mut any = false;
+            walk::deep(&f.c.insts[i].body.stmts, &mut |_| {}, &mut |s| any |= matches!(s.k, SX::ParFor { .. }));
+            if any {
+                let body = f.c.insts[i].body.clone(); // the loop may call its own function
+                f.parallel_loops(&body, i as InstId)?;
+            }
         }
     }
     for (t, sp) in f.c.channels.clone() {
@@ -288,7 +327,7 @@ impl Fx<'_> {
 
     fn global_is_const(&mut self, g: u32) -> bool {
         let (w, t) = (self.c.globals[g as usize].writes, self.c.globals[g as usize].ty);
-        w <= 1 && (!self.mutable(t) || self.frozen.contains(&g))
+        w <= 1 && !self.in_place.contains(&g) && (!self.mutable(t) || self.frozen.contains(&g))
     }
 
     fn summary(&mut self, i: InstId) -> Summary {
@@ -455,6 +494,9 @@ impl Fx<'_> {
             if s.keeps != 0 {
                 cx.sum.keeps |= if s.keeps & (SHARED | ENV) != 0 || self.self_by_ptr(i) { SHARED } else { o.all() };
             }
+            if s.all() & own_bit(0) != 0 && self.self_by_ptr(i) {
+                self.store(cx, e, None, false, e.sp); // it changes the struct itself, which may be a variable
+            }
             if s.all() != 0 {
                 let name = self.c.insts[i as usize].def.name.clone();
                 self.mutate(cx, o.all() | (s.all() & SHARED), None, &format!("'{name}', which runs here, changes an object that other threads can see"), e.sp);
@@ -585,6 +627,42 @@ impl Fx<'_> {
         }).collect()
     }
 
+    /// Global variables with a struct that is changed where it lies: `g.n += 1`, `POINTS[0].move(1)`, `PAIR[0].name = "x"`. The variable itself is assigned only once.
+    fn changed_in_place(&mut self, runs: &HashSet<InstId>) -> HashSet<u32> {
+        fn root(e: &TE) -> Option<u32> {
+            match &e.k {
+                TX::Global { id, .. } => Some(*id),
+                TX::Index(b, _) | TX::Field(b, ..) | TX::Unwrap(b, _) | TX::Cast(b, _) | TX::TupleGet(b, _) | TX::VariantField(b, ..) => root(b),
+                TX::Op("local.checked", a) => root(&a[0]),
+                _ => None,
+            }
+        }
+        let (mut out, mut set, mut calls): (HashSet<u32>, HashSet<u32>, Vec<(u32, InstId)>) = Default::default();
+        for i in runs {
+            walk::deep(&self.c.insts[*i as usize].body.stmts, &mut |e| match &e.k {
+                TX::Call(j, a) => calls.extend(a.first().and_then(root).map(|g| (g, *j))),
+                TX::CallItem(j, env, _) if self.c.insts[*j as usize].item.is_none() => calls.extend(root(env).map(|g| (g, *j))),
+                _ => {}
+            }, &mut |s| if let SX::Set(p, _) | SX::Aug(p, ..) = &s.k {
+                if !matches!(p.k, TX::Global { .. }) {
+                    set.extend(root(p));
+                }
+            });
+        }
+        // (what is stored into a list or an object shows in the summaries of the functions)
+        for g in set {
+            if !self.mutable(self.c.globals[g as usize].ty) {
+                out.insert(g);
+            }
+        }
+        for (g, j) in calls {
+            if self.self_by_ptr(j) && self.summary(j).all() & own_bit(0) != 0 {
+                out.insert(g);
+            }
+        }
+        out
+    }
+
     fn find_frozen(&mut self) {
         // the functions that can run: one that nobody calls changes nothing
         let mut runs: HashSet<InstId> = HashSet::new();
@@ -596,7 +674,10 @@ impl Fx<'_> {
                 todo.extend(self.callees(i));
             }
         }
-        let read = self.only_read(&runs);
+        self.in_place = self.changed_in_place(&runs);
+        self.sums.clear(); // their lists of globals change
+        let mut read = self.only_read(&runs);
+        read.retain(|g| !self.in_place.contains(g));
         self.frozen.extend(read);
         let mut changed: Vec<Ty> = vec![];
         for i in 0..self.c.insts.len() {
@@ -621,7 +702,7 @@ impl Fx<'_> {
             let t = self.c.globals[g].ty;
             let group = self.links.get(&(g as u32)).copied().unwrap_or(g as u32);
             let by_name = self.touched.iter().any(|x| self.links.get(x).copied().unwrap_or(*x) == group);
-            if self.c.globals[g].writes <= 1 && !by_name && self.reach_types(t).is_some() && !changed.iter().any(|m| self.may_be_in(Some(*m), t)) {
+            if self.c.globals[g].writes <= 1 && !by_name && !self.in_place.contains(&(g as u32)) && self.reach_types(t).is_some() && !changed.iter().any(|m| self.may_be_in(Some(*m), t)) {
                 self.frozen.insert(g as u32);
             }
         }
@@ -1020,18 +1101,54 @@ impl Fx<'_> {
                     }
                 }
                 let b = match &p.k {
-                    TX::Field(b, ..) | TX::Index(b, _) | TX::Unwrap(b, _) | TX::Cast(b, _) => b,
-                    _ => return, // a temporary
+                    TX::Field(b, ..) | TX::Index(b, _) | TX::Unwrap(b, _) | TX::Cast(b, _) | TX::TupleGet(b, _) | TX::VariantField(b, ..) => b,
+                    _ => return self.store_elsewhere(cx, p, v, direct, sp),
                 };
-                if matches!(p.k, TX::Unwrap(..) | TX::Cast(..)) || self.is_struct(b.ty) {
+                // what finds the element runs too, also when the element is a struct and the store goes on to its container
+                if let TX::Index(_, i) = &p.k {
+                    self.expr(cx, i);
+                }
+                if matches!(p.k, TX::Unwrap(..) | TX::Cast(..) | TX::TupleGet(..)) || self.is_struct(b.ty) {
                     return self.store(cx, b, v, false, sp); // part of a value: the store goes to wherever that value lives
+                }
+                if matches!(p.k, TX::VariantField(..)) {
+                    self.store(cx, b, v, false, sp);
                 }
                 let o = self.expr(cx, b);
                 self.mutate_at(cx, o.own, b, Some(b.ty), "changing an object that other threads can see", sp);
                 if let Some((v, o)) = v {
                     self.absorb(cx, b, v, o);
                 }
+                // a dict holds its keys as well
+                if let TX::Index(_, i) = &p.k {
+                    if matches!(self.c.t.k(b.ty), TyK::Dict(..)) {
+                        let o = self.expr(cx, i);
+                        self.absorb(cx, b, i, o);
+                    }
+                }
             }
+        }
+    }
+    /// A store to a place that is not a part of an object or of a value. Only what is known to be a value of its own may be left out: whatever is not named
+    /// here may be seen by others.
+    fn store_elsewhere(&mut self, cx: &mut Cx, p: &TE, v: Option<(&TE, Origin)>, direct: bool, sp: Span) {
+        match &p.k {
+            TX::Op("local.checked", a) => self.store(cx, &a[0], v, direct, sp),
+            TX::Some(a) | TX::Num(a) => self.store(cx, a, v, direct, sp),
+            TX::Walrus(l, _) => {
+                let me = TE { k: TX::Local(*l), ty: p.ty, sp };
+                self.store(cx, &me, v, direct, sp);
+            }
+            TX::Block(_, r) => self.store(cx, r, v, direct, sp),
+            TX::Cond(_, a, b) | TX::Coalesce(a, b) => {
+                self.store(cx, a, v, direct, sp);
+                self.store(cx, b, v, direct, sp);
+            }
+            TX::EnvGet(..) | TX::SelfItem => self.mutate(cx, ENV, None, "changing a variable shared with other closures", sp),
+            // what a call, a constructor or an operation returns
+            TX::Call(..) | TX::CallItem(..) | TX::CallVirt(..) | TX::CallExtern(..) | TX::CallFn(..) | TX::New(..) | TX::Tuple(..) | TX::List(..) | TX::Set(..) | TX::Dict(..) | TX::Variant(..)
+            | TX::MakeItem(..) | TX::Bin(..) | TX::Neg(..) | TX::Inv(..) | TX::Slice(..) | TX::Int(..) | TX::Float(..) | TX::Str(..) | TX::Bytes(..) | TX::Bool(..) | TX::None | TX::FStr(..) | TX::Op(..) => {}
+            _ => self.mutate(cx, SHARED, None, "changing something that other threads may see", sp),
         }
     }
     fn is_struct(&self, t: Ty) -> bool {
@@ -1050,9 +1167,9 @@ impl Fx<'_> {
                 let o = self.expr(cx, v);
                 if let TX::Index(b, i) = &p.k {
                     let bo = self.expr(cx, b);
-                    self.expr(cx, i);
+                    let io = self.expr(cx, i);
                     if matches!(self.c.t.k(b.ty), TyK::Dict(..)) {
-                        self.implicit(cx, i, bo); // hashing and comparing keys
+                        self.implicit(cx, i, bo.or(io)); // hashing and comparing keys
                     }
                 }
                 self.store(cx, p, Some((v, o)), true, s.sp);
@@ -1228,9 +1345,9 @@ impl Fx<'_> {
             TX::EnvGet(b, ..) => part(self.expr(cx, b)),
             TX::Index(b, i) => {
                 let o = self.expr(cx, b);
-                self.expr(cx, i);
+                let io = self.expr(cx, i);
                 if matches!(self.c.t.k(b.ty), TyK::Dict(..)) {
-                    self.implicit(cx, i, o);
+                    self.implicit(cx, i, o.or(io));
                 }
                 part(o)
             }
@@ -1293,7 +1410,18 @@ impl Fx<'_> {
                 impls.into_iter().fold(Origin::default(), |o, i| o.or(self.call(cx, i, &args, None, sp)))
             }
             TX::CallExtern(i, a) => {
-                let o = a.iter().fold(Origin::default(), |o, x| o.or(self.expr(cx, x)));
+                let os: Vec<Origin> = a.iter().map(|x| self.expr(cx, x)).collect();
+                let o = os.iter().fold(Origin::default(), |o, x| o.or(*x));
+                let name = self.c.externs[*i as usize].def.name.clone();
+                // (the C functions of the library are called cyb_..., cyx_... and so on. A few loops of the library itself, see `check`, give each iteration a piece of a list and
+                // call them for it; what these functions do counts for every loop of a program.)
+                if name.starts_with("cy") && !self.library {
+                    for (k, x) in a.iter().enumerate() {
+                        if matches!(self.c.t.k(x.ty), TyK::List(_)) && c_changes(&name, k) {
+                            self.mutate_at(cx, os[k].own, x, Some(x.ty), "a function of the library changes a list that other threads can see", sp);
+                        }
+                    }
+                }
                 if !self.is_kernel(*i) {
                     cx.sum.keeps |= o.all();
                 }
@@ -1378,6 +1506,14 @@ impl Fx<'_> {
                 self.expr(cx, r)
             }
             TX::Op("local.checked", a) => self.expr(cx, &a[0]), // the variable itself, not something new
+            // to take a value away is a change like any other
+            TX::Op("field.del" | "name.del", a) => {
+                a.iter().for_each(|x| {
+                    self.expr(cx, x);
+                });
+                self.store(cx, &a[0], None, true, sp);
+                Origin::default()
+            }
             TX::Op(n, a) => {
                 let os: Vec<Origin> = a.iter().map(|x| self.expr(cx, x)).collect();
                 let all = os.iter().fold(Origin::default(), |x, y| x.or(*y));
@@ -1388,14 +1524,13 @@ impl Fx<'_> {
                     cx.sum.python.get_or_insert(sp);
                     self.mutate(cx, SHARED, Some(UNIT), "using Python, which works on the main thread only,", sp);
                 }
-                let mutator = matches!(
-                    *n,
-                    "list.append" | "list.put" | "list.insert" | "list.clear" | "list.reverse" | "list.reserve" | "list.pop" | "list.pop_at" | "list.remove" | "list.extend"
-                        | "list.sort" | "list.sort_by" | "list.set_slice" | "list.del" | "list.del_slice" | "dict.del" | "dict.pop" | "dict.pop_or"
-                        | "dict.pop_opt" | "dict.popitem" | "dict.popfirst" | "dict.move" | "dict.setdefault" | "dict.update" | "dict.clear" | "set.add" | "set.remove" | "set.discard"
-                        | "set.pop" | "set.clear" | "set.update" | "next" | "next.opt" | "file.read" | "file.readline" | "file.readlines" | "file.write"
-                        | "file.read_bytes" | "file.write_bytes" | "file.flush" | "file.close"
-                );
+                let mutator = CHANGES_FIRST.contains(n);
+                if !mutator && !regions::only_reads(n) && !CHANGES_NOTHING.contains(n) && !["gpu.", "par.", "py.", "cores."].iter().any(|p| n.starts_with(p)) {
+                    let what = format!("'{n}' may change something that other threads can see");
+                    for (x, o) in a.iter().zip(&os) {
+                        self.mutate_at(cx, o.own, x, Some(x.ty), &what, sp);
+                    }
+                }
                 // the results of a parallel loop: parcels go into a list that the loop has made, and become new objects there. Sorting puts the
                 // elements into another order, in the memory where they are.
                 cx.sum.keeps |= if matches!(*n, "list.sort" | "list.sort_by" | "list.reverse") { 0 } else if mutator || *n == "par.collect" { os[0].own } else if regions::only_reads(n) || matches!(*n, "par.slots" | "par.store") { 0 } else { SHARED };
@@ -1416,12 +1551,13 @@ impl Fx<'_> {
             }
             TX::Spawn(c) => {
                 cx.sum.keeps |= SHARED;
-                // arguments are copied: only evaluating them can affect this thread
-                if let TX::Call(_, a) | TX::CallItem(_, _, a) = &c.k {
-                    a.iter().for_each(|x| {
-                        self.expr(cx, x);
-                    });
-                }
+                // arguments are copied: only evaluating them can affect this thread, and so does working out which function it is (`spawn make(c)()`)
+                let mut parts: Vec<*const TE> = vec![];
+                walk::walk_expr(c, &mut |x| parts.push(x), &mut |_| {});
+                // SAFETY: the pointers refer into `c`
+                parts.into_iter().for_each(|x| {
+                    self.expr(cx, unsafe { &*x });
+                });
                 Origin::default()
             }
             _ => {

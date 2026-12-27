@@ -35,7 +35,7 @@ def shr(a, n, k="int"):
     if k != "int" and not 0 <= n < B[k]: raise ValueError("shift count")
     return a >> min(n, 100)
 def pw(a, n):
-    if n < 0: raise ValueError("negative exponent")
+    if n < 0: raise ValueError("negative exponent") if a else ZeroDivisionError("0 to a negative power")
     if n > 70 and abs(a) > 1: raise OverflowError("integer overflow")
     return ck(a ** n if abs(a) > 1 else 1 if n == 0 or a == 1 else 0 if a == 0 else 1 - 2 * (n & 1))
 def fpw(x, n):          # x ** 2, x ** 0.5 the root, x ** -1 is 1 / x

@@ -85,6 +85,7 @@ fn special_target(needs: u32, wide: bool) -> String {
 
 /// Stands in front of ways that only pay with vectors of 32 bytes (blocks.rs). It is 0, except in the versions that have them.
 const ONLY_WIDE: &str = "BG_WIDE_VECTORS";
+fn at_level(text: &str, level: &str) -> String { super::units::replaced(text, |w| (w == ONLY_WIDE).then_some(level)) }
 /// What follows the name of a function in its versions: for every processor, for those with AVX2, for those with special instructions, and for those
 /// with AVX-512, which only functions with lanes have
 pub const VERSIONS: [&str; 4] = ["_b", "_w", "_x", "_z"];
@@ -124,7 +125,7 @@ fn call(name: &str, text: &str, at: usize) -> Call {
         "CY_CONV", "BG_SHLK", "CY_LEN", "CY_LIKELY", "CY_UNLIKELY", "CY_SMALL2", "bg_bits64", "bg_bits32", "bg_float64", "bg_float32", "bg_mod_once", "bg_mod_near", "bg_slow_way", "bg_pick32", "bg_pick64",
         // lanes, see masks.rs
         "BG_EACH", "BG_MASK_N", "BG_MASK_F", "BG_MASK_I", "BG_MASK_U", "BG_MASK_PICK", "BG_MASK_ALL_F", "BG_MASK_ALL_I", "BG_MASK_I2F", "BG_MASK_SQRT", "BG_MASK_SAR", "BG_MASK_1", "BG_MASK_2",
-        "BG_MASK_MULU", "BG_IN_RANGE", "bg_pace", "bg_pace_note", "bg_ticks", "bg_mod31", "bg_div31", "bg_mod31_", "bg_div31_", "bg_modn", "bg_divn",
+        "BG_MASK_MULU", "BG_IN_RANGE", "bg_pace", "bg_pace_note", "bg_ticks", "bg_mod31", "bg_div31", "bg_mod31_", "bg_div31_", "bg_modn", "bg_divn", "bg_no_row", "bg_rows_apart", "bg_least", "bg_low", "bg_far", "bg_beside", "bg_turns",
     ];
     const BETTER: &[&str] = &["BG_MASK_ANY", "bg_pack", "cy_popcount", "floor", "floorf", "ceil", "ceilf", "trunc", "truncf", "rint", "rintf", "nearbyint"];
     // which argument has to be a number that is not 0, so that nothing is left to test
@@ -509,7 +510,7 @@ pub fn choose(parts: &mut Parts, marks: &mut Marks, mode: Wide, remarks: &mut Ve
                 let mark = if lanes { "CY_V4 ".to_string() } else if needs[i] & has != 0 { special_target(needs[i] & has, two[i]) + narrow } else if two[i] { mark(i).to_string() } else { String::new() };
                 let mut body = t[start(t).len()..].to_string();
                 if two[i] {
-                    body = body.replace(ONLY_WIDE, if lanes { "2" } else { "1" });
+                    body = at_level(&body, if lanes { "2" } else { "1" });
                 }
                 write!(out, "{}{}{mark}{}", &text[from..at], start(t), answered(&body, needs[i], has)).unwrap();
                 from = at + t.len();
@@ -557,10 +558,10 @@ pub fn choose(parts: &mut Parts, marks: &mut Marks, mode: Wide, remarks: &mut Ve
         };
         let mut versions = vec![(VERSIONS[0], answered(&version(VERSIONS[0], ""), none, 0))];
         if two[i] {
-            versions.push((VERSIONS[1], answered(&version(VERSIONS[1], mark(i)).replace(ONLY_WIDE, "1"), none, 0)));
+            versions.push((VERSIONS[1], answered(&at_level(&version(VERSIONS[1], mark(i)), "1"), none, 0)));
         }
         if three[i] {
-            versions.push((VERSIONS[3], answered(&version(VERSIONS[3], "CY_V4 ").replace(ONLY_WIDE, "2"), none, 0)));
+            versions.push((VERSIONS[3], answered(&at_level(&version(VERSIONS[3], "CY_V4 "), "2"), none, 0)));
         }
         if needs[i] != 0 {
             versions.push((VERSIONS[2], answered(&version(VERSIONS[2], &special_target(needs[i], false)), needs[i], needs[i])));

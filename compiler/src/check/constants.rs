@@ -7,11 +7,12 @@ use super::*;
 
 impl Checker {
     pub fn fold_constants(&mut self) {
-        // every assignment in the whole program, also by := and by parallel loops that add to a variable
+        // every assignment in the whole program, also by := and by parallel loops that add to a variable; a deletion counts, too
         let mut writes: HashMap<u32, u32> = HashMap::new();
         for i in 0..self.insts.len() {
             let mut stmts = std::mem::take(&mut self.insts[i].body.stmts);
             each_target(&mut stmts, &mut |e| if let TX::Global { id, .. } | TX::WalrusGlobal(id, _) = e.k { *writes.entry(id).or_default() += 1 });
+            each_block(&mut stmts, &mut |e| if let TX::Op("name.del", v) = &e.k { if let TX::Global { id, .. } = v[0].k { *writes.entry(id).or_default() += 1 } });
             self.insts[i].body.stmts = stmts;
         }
         let mut known: HashMap<u32, TX> = HashMap::new();

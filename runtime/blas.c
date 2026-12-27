@@ -17,7 +17,11 @@
 
 #if defined(__x86_64__) && defined(__GNUC__) && !defined(CY_NO_WIDE)
 #define DISPATCH 1
+#ifdef __clang__ /* leaves out the whole attribute when it does not know a word in it; the vectors in here have their size anyway */
+#define T512 __attribute__((target("avx512f,avx512vl,avx512dq,avx512bw")))
+#else
 #define T512 __attribute__((target("avx512f,avx512vl,avx512dq,avx512bw,prefer-vector-width=512")))
+#endif
 #define T256 __attribute__((target("avx2")))
 #else
 #define DISPATCH 0
@@ -143,8 +147,12 @@ static const u32 ones_zeros[16] = { ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u };
 
 /* The same with fused operations, for products that a library function defines: a * b + c is rounded once, not twice. That is a little more
    exact and up to a quarter faster, but the last bits differ from those of the loops, and from processor to processor. */
+#ifdef __clang__
+#pragma clang fp contract(fast)
+#else
 #pragma GCC push_options
 #pragma GCC optimize("fp-contract=fast")
+#endif
 #define F256 __attribute__((target("avx2,fma")))
 #define NAME fused_wide_f32
 #define E f32
@@ -200,7 +208,11 @@ static const u32 ones_zeros[16] = { ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u };
 #define TARGET F256
 #define MASKS 1
 #include "gemm.h"
+#ifdef __clang__
+#pragma clang fp contract(off)
+#else
 #pragma GCC pop_options
+#endif
 #endif
 
 /* 0 every processor, 1 AVX2 with FMA, 2 AVX-512 */

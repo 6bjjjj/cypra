@@ -32,7 +32,9 @@ fn is_copy(c: &Checker, e: &TE) -> bool {
     match &e.k {
         TX::Field(b, ..) => c.kind_of(b.ty) == Some(ClassKind::Struct) && is_copy(c, b),
         TX::TupleGet(b, _) | TX::Unwrap(b, _) | TX::Cast(b, _) | TX::Block(_, b) => is_copy(c, b),
-        TX::Call(..) | TX::CallItem(..) | TX::CallVirt(..) | TX::CallFn(..) | TX::Cond(..) => true,
+        TX::Call(..) | TX::CallItem(..) | TX::CallVirt(..) | TX::CallFn(..) | TX::Cond(..) | TX::Walrus(..) => true,
+        // what `pop()` takes out of a list belongs to nobody else, but what these give is still in the dict or a variable
+        TX::Op("dict.get" | "dict.get_or" | "dict.value" | "dict.setdefault" | "min2" | "max2", _) => true,
         _ => false,
     }
 }
@@ -156,7 +158,15 @@ impl Checker {
     /// `m[0].grow(3)`: a method that changes the struct itself, called on a copy
     pub fn method_on_copy(&mut self, fx: &mut Fx, f: &Expr, args: &[Arg], sp: Span) -> Res<Option<TE>> {
         let EK::Attr(b, m) = &f.kind else { return Ok(None) };
-        if !matches!(b.kind, EK::Index(..) | EK::Attr(..) | EK::Call(..) | EK::Paren(..)) {
+        // `(b := S(1)).grow(3)` changes the value of the expression, not the variable
+        if let EK::Walrus(_, x) = &b.kind {
+            let t = self.value(fx, x, None)?.ty;
+            if self.kind_of(t) == Some(ClassKind::Struct) && self.changes_self(t, m, 3)? {
+                return Err(self.lost(t, sp, "it is the value of ':=', not the variable"));
+            }
+            return Ok(None);
+        }
+        if !matches!(b.kind, EK::Index(..) | EK::Attr(..) | EK::Call(..) | EK::Paren(..) | EK::Unwrap(..)) {
             return Ok(None);
         }
         let v = self.value(fx, b, None)?;

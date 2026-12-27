@@ -159,7 +159,8 @@ impl Gen<'_> {
                 let TX::Local(l) = p.k else { return None };
                 if out.iter().any(|o| matches!(o.0.k, TX::Local(m) if l == m)) { return None; }
                 self.line(x, &body, lim, 0)?;
-                body.now.insert(l, x);
+                // the variable stands for this expression from here on, also inside of others: `t = q; q = j % 7` would change t
+                if body.now.insert(l, x).is_some() { return None; }
                 continue;
             };
             let TyK::Int(_) = self.c.t.k(p.ty) else { return None };

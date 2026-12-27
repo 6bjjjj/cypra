@@ -44,7 +44,7 @@ impl Changes {
 /// Operations that neither change anything that is listed above nor allocate
 const QUIET: &[&str] = &[
     "len", "prefetch", "list.made", "ord", "abs", "round", "round.n", "min2", "max2", "hash", "in.str", "in.list", "in.set", "in.dict", "list.count", "list.index", "unpack.check", "nullptr", "powmod",
-    "int.bit_length", "int.bit_count", "float.is_integer", "float.quotient", "local.mark", "local.checked", "same.type", "same.object", "field.has", "never",
+    "int.bit_length", "int.bit_count", "float.is_integer", "float.quotient", "local.mark", "local.checked", "same.type", "type.below", "hash.id", "same.object", "field.has", "never",
     "fuse.failed", "item.size", "gpu.glsl", "gpu.fits",
 ];
 /// Operations that make something new, or change dictionaries, sets, files and the like
@@ -151,7 +151,7 @@ impl Gen<'_> {
         (!hit.get() && !c.unknown && !c.sizes.contains(&self.c.t.sh(list.ty))).then_some(c.allocates)
     }
     /// Does this operation, which changes a list, call methods of the program: __eq__ in xs.remove(x), __lt__ in xs.sort()?
-    fn compares(&self, n: &str, v: &[TE]) -> bool { matches!(n, "list.remove" | "list.sort" | "list.sort_by") && v.iter().any(|x| self.user_code(x.ty) || matches!(self.c.t.k(x.ty), TyK::Fn(..) | TyK::Item(_))) }
+    pub(super) fn compares(&self, n: &str, v: &[TE]) -> bool { matches!(n, "list.remove" | "list.sort" | "list.sort_by") && v.iter().any(|x| self.user_code(x.ty) || matches!(self.c.t.k(x.ty), TyK::Fn(..) | TyK::Item(_))) }
     /// A method of an element of `list` gets its address. Can the element move before the method ends, because its list gets longer?
     pub fn element_moves(&self, list: &TE, method: InstId, args: &[&TE]) -> bool {
         let t = self.c.t.sh(list.ty);

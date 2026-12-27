@@ -241,8 +241,11 @@ typedef struct Packer {
   size_t mask;
   uintptr_t image, image_size;
   CyHeap *heap, *shared; /* of this thread; of the caller of the parallel loop that is running here, or NULL */
+  CyOwnCopy own;   /* for cy_deep_copy, or NULL */
+  CyObj* kept;     /* what own() has returned, for the collector: an object with a pointer to a list of cells {object, next cell} */
   Entry small[64];
 } Packer;
+#define OWN (-1) /* size of an Entry whose number is the address of an object that own() has returned */
 
 /* loop_heap(): the heap of the caller of the parallel loop whose chunks this thread is running, or NULL. gcc for Windows may
    emulate __thread with a slow library call, so a plain TLS slot is used there. It is allocated by the first loop. */
@@ -315,6 +318,8 @@ static void parcel_free(CyParcel* p) {
 static CY_COLD void pack_abort(Packer* k) {
   if (k->map != k->small) free(k->map);
   parcel_free(k->p);
+  k->map = k->small;
+  k->p = NULL;
 }
 
 /* cy_usable_size knows the heap of the calling thread only and answers with the type's size for other objects. */
@@ -445,7 +450,21 @@ static void pack_field(Packer* k, char* field) {
   uintptr_t offset = a - key;
   if (offset == CY_WHOLE_AT && ((const CyObj*)a - 1)->flags & CY_FIRST) { pack_whole(k, field, a); return; }
   Entry* e = map_find(k, key);
+  if (CY_UNLIKELY(k->own != NULL) && !e->key) {
+    CyObj* r = k->own((CyObj*)key); /* runs code of the program */
+    if ((uintptr_t)r == key) { memcpy(field, &key, sizeof key); return; } /* the object itself; Python asks it again at the next place, too */
+    if (r) {
+      CyObj *cell = cy_alloc(sizeof(CyObj) + 2 * sizeof(CyObj*), CY_T_PTRS), **first = (CyObj**)(void*)(k->kept + 1);
+      ((CyObj**)(void*)(cell + 1))[0] = r;
+      ((CyObj**)(void*)(cell + 1))[1] = *first;
+      *first = cell;
+      *e = (Entry){ key, (u64)(uintptr_t)r, OWN };
+      map_check(k);
+      e = map_find(k, key);
+    }
+  }
   u64 number = e->number;
+  if (CY_UNLIKELY(e->size == OWN) && e->key) { memcpy(field, &number, sizeof number); return; } /* as it is, like the address of a static object */
   if (!e->key) {
     const CyObj* o = (const CyObj*)key;
     const CyType* t = &cy_types[o->tid];
@@ -465,39 +484,43 @@ static void pack_field(Packer* k, char* field) {
       for (u32 i_ = 0; i_ < (t)->nptrs; i_++) { const bool text = (t)->ptrs[i_] & 1; char* f = e_ + ((t)->ptrs[i_] & ~1u); ACTION; } \
   } while (0)
 
+static CyParcel* pack(Packer* k, const CyObj* root) {
+  const CyType* t = &cy_types[root->tid];
+  k->map = k->small;
+  k->mask = sizeof k->small / sizeof(Entry) - 1;
+  k->p = NULL;
+  k->heap = cy_th.heap;
+  k->shared = loop_heap();
+  find_image(k);
+  if (is_static(k, root)) {
+    if (!(k->p = malloc(sizeof(CyParcel)))) fail_memory();
+    *k->p = (CyParcel){ .fixed = root };
+    return k->p;
+  }
+  if (t->finalize && !t->clone) refuse(k, t);
+  Extent x = measure(k, root);
+  bool leaf = !t->nptrs;
+  size_t cap = CELL_SIZE(x.copied) + (leaf ? 0 : 400);
+  if (!(k->p = malloc(sizeof(CyParcel) + cap))) fail_memory();
+  *k->p = (CyParcel){ .first = { NULL, 0, cap } };
+  k->last = &k->p->first;
+  add_object(k, root, x);
+  if (leaf) return k->p;
+  memset(k->small, 0, sizeof k->small);
+  *map_find(k, (uintptr_t)root) = (Entry){ (uintptr_t)root, 0, 0 };
+  /* The parcel is its own work list: every cell is visited once, in the order in which they are added. */
+  FOR_CELLS(k->p, c) {
+    t = &cy_types[c->h.tid];
+    if (t->nptrs) FOR_FIELDS((char*)&c->h, c->copied, t, f, text, if (text) pack_text(k, f); else pack_field(k, f));
+  }
+  if (k->map != k->small) free(k->map);
+  return k->p;
+}
 CyParcel* cy_pack(const CyObj* root) {
   if (!root) return NULL;
   Packer k;
-  const CyType* t = &cy_types[root->tid];
-  k.map = k.small;
-  k.mask = sizeof k.small / sizeof(Entry) - 1;
-  k.p = NULL;
-  k.heap = cy_th.heap;
-  k.shared = loop_heap();
-  find_image(&k);
-  if (is_static(&k, root)) {
-    if (!(k.p = malloc(sizeof(CyParcel)))) fail_memory();
-    *k.p = (CyParcel){ .fixed = root };
-    return k.p;
-  }
-  if (t->finalize && !t->clone) refuse(&k, t);
-  Extent x = measure(&k, root);
-  bool leaf = !t->nptrs;
-  size_t cap = CELL_SIZE(x.copied) + (leaf ? 0 : 400);
-  if (!(k.p = malloc(sizeof(CyParcel) + cap))) fail_memory();
-  *k.p = (CyParcel){ .first = { NULL, 0, cap } };
-  k.last = &k.p->first;
-  add_object(&k, root, x);
-  if (leaf) return k.p;
-  memset(k.small, 0, sizeof k.small);
-  *map_find(&k, (uintptr_t)root) = (Entry){ (uintptr_t)root, 0, 0 };
-  /* The parcel is its own work list: every cell is visited once, in the order in which they are added. */
-  FOR_CELLS(k.p, c) {
-    t = &cy_types[c->h.tid];
-    if (t->nptrs) FOR_FIELDS((char*)&c->h, c->copied, t, f, text, if (text) pack_text(&k, f); else pack_field(&k, f));
-  }
-  if (k.map != k.small) free(k.map);
-  return k.p;
+  k.own = NULL;
+  return pack(&k, root);
 }
 
 /* A buffer whose usable size is at least n. gc.c pads the slots of larger size classes by 64 bytes. Asking for a padded size
@@ -554,6 +577,29 @@ CyObj* cy_unpack(CyParcel* p) {
   CY_POP(h);
   parcel_free(p);
   return o;
+}
+/* copy.deepcopy() in a program with a class that has a __deepcopy__: where own(o) is an object, that one takes the place of `o`, and what lies behind `o` is not looked at. */
+CyObj* cy_deep_copy(CyObj* root, CyOwnCopy own) {
+  CyObj* kept = cy_alloc(sizeof(CyObj) + sizeof(CyObj*), CY_T_PTRS);
+  Packer* k = malloc(sizeof *k); /* not on the stack: an exception of own() comes back here */
+  if (!k) fail_memory();
+  k->own = own;
+  k->kept = kept;
+  k->map = k->small;
+  k->p = NULL;
+  CyHandler h;
+  if (!CY_TRY(h)) {
+    pack_abort(k);
+    free(k);
+    cy_throw(h.exc, NULL);
+  }
+  CyParcel* p = pack(k, root);
+  CY_POP(h);
+  free(k);
+  CyObj* r = cy_unpack(p);
+  KEEP(kept);
+  KEEP(root);
+  return r;
 }
 /* Never raises. NULL when neither the exception nor the reason why it cannot be copied fits into a parcel. */
 static CY_COLD CyParcel* pack_exc(CyExc* exc) {
@@ -1028,7 +1074,7 @@ THREAD_FN(pool_thread, arg) {
     }
     if (!__atomic_compare_exchange_n(&pool.state, &s, s + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
     seen = EPOCH(s);
-    most = pool.linger;
+    most = PEEK(&pool.linger);
     if (slept && PEEK(&pool.asleep) && PEEK(&pool.next) < pool.chunks) wake_workers(FAN); /* spreads like a tree */
     set_loop_heap(pool.heap);
     i64 k;
@@ -1063,7 +1109,7 @@ static void pool_open(i64 n, i64 chunks, CyParFn fn, void* ctx, i64 threads, i64
   __atomic_store_n(&pool.next, 0, __ATOMIC_RELAXED);
   __atomic_store_n(&pool.state, (EPOCH(PEEK(&pool.state)) + 1) << 33 | OPEN, __ATOMIC_SEQ_CST);
   if (!pool.workers) {
-    pool.workers = threads;
+    __atomic_store_n(&pool.workers, threads, __ATOMIC_RELAXED); /* threads that do not hold the pool look at it, too */
     pool_threads(0);
   } else {
     u32 asleep = __atomic_load_n(&pool.asleep, __ATOMIC_SEQ_CST);

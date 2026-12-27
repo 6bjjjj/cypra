@@ -13,9 +13,9 @@ fn wrapping(k: IntK) -> &'static str {
 }
 
 impl Gen<'_> {
-    /// The variable that notes failures of numbers in 32 or 64 bits
+    /// The variable that notes failures of numbers in 32 or 64 bits. (Not `g` and a number: these are the variables of modules.)
     fn failures(&self, k: IntK) -> String {
-        format!("{}{}", if k.bits() == 64 { "g" } else { "e" }, self.f.loose.as_ref().expect("a block").id)
+        format!("{}{}", if k.bits() == 64 { "ng" } else { "e" }, self.f.loose.as_ref().expect("a block").id)
     }
 
     /// `v` of kind `a` as a `b`, which does not have all of its values

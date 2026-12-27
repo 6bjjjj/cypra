@@ -19,13 +19,61 @@ fn meet(a: At, b: At) -> At {
     }
 }
 
+/// What changes when something is stored into a place, or when a method changes the struct that is there
+pub enum Home<'t> {
+    /// A variable, or a part of the struct or tuple in it
+    Var(Var),
+    /// An object: a field or an element of it, and the object itself
+    Object(&'t TE, &'t TE),
+    /// A new value that nobody else knows
+    Own,
+    /// Something else. Whoever asks has to expect the worst: a kind of place that is missing here must never look like one that nobody knows.
+    Unknown,
+}
+/// The kinds are those of `is_place` (check/stmts.rs), which decides what a program may store into.
+pub fn home<'t>(c: &Checker, p: &'t TE) -> Home<'t> {
+    match &p.k {
+        TX::Local(l) => Home::Var(Var::L(*l)),
+        TX::Global { id, .. } => Home::Var(Var::G(*id)),
+        TX::Op("local.checked", a) => home(c, &a[0]),
+        TX::Unwrap(b, _) | TX::Cast(b, _) | TX::TupleGet(b, _) => home(c, b),
+        TX::Field(b, ..) | TX::Index(b, _) if struct_like(c, b.ty) => home(c, b),
+        TX::Field(b, ..) | TX::Index(b, _) => Home::Object(p, b),
+        TX::Call(..) | TX::CallItem(..) | TX::CallVirt(..) | TX::CallExtern(..) | TX::CallFn(..) | TX::New(..) | TX::Tuple(..) | TX::Op(..) => Home::Own,
+        _ => Home::Unknown,
+    }
+}
 /// The variable that a place is, or is a part of: `p.x` of a struct
 pub fn root_of(c: &Checker, p: &TE) -> Option<Var> {
-    match &p.k {
-        TX::Local(l) => Some(Var::L(*l)),
-        TX::Global { id, .. } => Some(Var::G(*id)),
-        TX::Unwrap(b, _) | TX::Cast(b, _) => root_of(c, b),
-        TX::Field(b, ..) if struct_like(c, b.ty) => root_of(c, b),
+    if let Home::Var(v) = home(c, p) { Some(v) } else { None }
+}
+/// Does this method change the struct that it belongs to, itself or through another method of the same struct?
+pub fn changes_self(c: &Checker, i: InstId, seen: &mut HashSet<InstId>) -> bool {
+    let x = &c.insts[i as usize];
+    let struct_method = x.item.is_none() && x.self_ty.is_some_and(|s| c.kind_of(s) == Some(ClassKind::Struct)) && !x.def.has_decorator("staticmethod");
+    if !struct_method || !seen.insert(i) {
+        return false;
+    }
+    let Some(me) = x.body.params.first().copied() else { return false };
+    let mine = |p: &TE| match home(c, p) {
+        Home::Var(v) => v == Var::L(me),
+        Home::Unknown => true,
+        _ => false,
+    };
+    let (hit, mut calls) = (std::cell::Cell::new(false), vec![]);
+    walk::deep(&x.body.stmts, &mut |e| match &e.k {
+        TX::Call(j, a) => calls.extend(a.first().filter(|a| mine(a)).map(|_| *j)),
+        TX::CallItem(j, env, _) if mine(env) => calls.push(*j),
+        TX::Op("field.del", a) => hit.set(hit.get() || mine(&a[0])),
+        _ => {}
+    }, &mut |s| if let SX::Set(p, _) | SX::Aug(p, ..) = &s.k { hit.set(hit.get() || mine(p)) });
+    hit.get() || calls.into_iter().any(|j| changes_self(c, j, seen))
+}
+/// The struct that this call changes: a method gets the address of the place where it is, also when the method was taken from the struct before (`f = p.bump`).
+pub fn changed_by<'t>(c: &Checker, changers: &HashSet<InstId>, e: &'t TE) -> Option<&'t TE> {
+    match &e.k {
+        TX::Call(i, a) if changers.contains(i) => a.first(),
+        TX::CallItem(i, env, _) if changers.contains(i) && c.insts[*i as usize].item.is_none() => Some(env),
         _ => None,
     }
 }
@@ -213,8 +261,7 @@ impl<'a> Order<'a> {
             TX::Global { id, .. } => {
                 st.insert(Var::G(*id));
             }
-            // a part of a struct in a variable: the rest keeps its value
-            _ if root_of(self.c, p).is_some() => self.read(root_of(self.c, p).unwrap(), sp, st),
+            // a part of a struct in a variable: the rest keeps its value, so this reads the variable
             _ => kids_of(p).0.into_iter().for_each(|x| self.expr(x, st)),
         }
     }
@@ -337,13 +384,10 @@ impl<'t> Sets<'t> {
                     TX::Walrus(l, v) => place(&TE { k: TX::Local(*l), ty: e.ty, sp: e.sp }, Some(v)),
                     TX::WalrusGlobal(g, v) => place(&TE { k: TX::Global { id: *g, checked: false }, ty: e.ty, sp: e.sp }, Some(v)),
                     TX::Op("name.del", v) => place(&v[0], None),
-                    TX::Call(i, a) if changers.contains(i) && !matches!(a[0].k, TX::Local(_) | TX::Global { .. }) => place(&a[0], None),
                     // the struct in the variable changes
-                    TX::Call(i, a) if changers.contains(i) => {
-                        place(&a[0], None);
-                        *out.count.get_mut(&root_of(c, &a[0]).unwrap()).unwrap() += 999;
+                    _ => if let Some(v) = changed_by(c, changers, e).and_then(|p| root_of(c, p)) {
+                        *out.count.entry(v).or_default() += 1000;
                     }
-                    _ => {}
                 },
                 Node::S(s) => match &s.k {
                     SX::Set(p, v) => place(p, Some(v)),

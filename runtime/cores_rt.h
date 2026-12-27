@@ -64,7 +64,7 @@ static CY_COLD i64 look_at_load(i64 threads) {
   text[n] = 0;
   int running;
   if (sscanf(text, "%*s %*s %*s %d/", &running) != 1) return threads; /* "0.50 0.40 0.30 3/512 12345": 3 threads want a processor at this moment */
-  const i64 all = cys_cpu_count(true), mine = 1 + (pool.workers ? pool.workers - PEEK(&pool.asleep) : 0), others = running > mine ? running - mine : 0;
+  const i64 all = cys_cpu_count(true), mine = 1 + (PEEK(&pool.workers) ? PEEK(&pool.workers) - PEEK(&pool.asleep) : 0), others = running > mine ? running - mine : 0;
   /* nobody tells which processors the others use: when this program may use only some, they are taken to be spread over all */
   return threads - (others * threads + all / 2) / (all > 0 ? all : 1);
 }
@@ -326,7 +326,7 @@ static i64 eager(void) {
   }
   return n > 0 ? n : 0;
 }
-static i64 price(void) { return eager() ? 0 : !pool.workers ? PRICE_START : PEEK(&pool.asleep) ? PRICE_WAKE : PRICE_READY; }
+static i64 price(void) { return eager() ? 0 : !PEEK(&pool.workers) ? PRICE_START : PEEK(&pool.asleep) ? PRICE_WAKE : PRICE_READY; }
 
 static void share_open(f64 ns) {
   const CyLoop* l = job.loop;
@@ -363,7 +363,7 @@ static void share_open(f64 ns) {
   for (i64 i = 0; i < job.team; i++) job.members[i].inside = 0;
   job.open = true;
   /* With rounds of any length the caller only takes the results: it has to be there when something goes wrong in one part while another one goes on and on. */
-  pool.linger = all / (f64)team > LINGER_MOST ? LINGER_MOST : (i64)(all / (f64)team) + PATIENT; /* no longer than the work took */
+  __atomic_store_n(&pool.linger, all / (f64)team > LINGER_MOST ? LINGER_MOST : (i64)(all / (f64)team) + PATIENT, __ATOMIC_RELAXED); /* no longer than the work took */
   pool_open(team, team - help, share_worker, NULL, threads, team - help);
 }
 
@@ -610,7 +610,7 @@ i64 cy_loop_end(void) {
   job.last = job.first = NULL;
   if (job.done > 0) __atomic_store_n(&job.loop->ps, (i64)((f64)job.spent * 1000 / (f64)job.done) + 1, __ATOMIC_RELAXED);
   const i64 given = job.given;
-  pool.linger = LINGER_MOST;
+  __atomic_store_n(&pool.linger, LINGER_MOST, __ATOMIC_RELAXED);
   __atomic_store_n(&pool.busy, 0, __ATOMIC_RELEASE);
   return given;
 }

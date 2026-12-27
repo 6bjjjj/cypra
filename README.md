@@ -40,7 +40,7 @@ Prefer to review the scripts first? See [install.ps1](install.ps1) and [install.
 
 The installer downloads the latest release, verifies its SHA-256 checksum, configures your user PATH and compiles a first program. No administrator privileges are needed for Cypra itself.
 
-GCC is required to compile programs. If it is missing, the installer asks before attempting to install it using your system's package manager. Clang is not supported yet. If VS Code is installed, the script also sets up the [Cypra extension](tools/vscode/README.md), which provides syntax highlighting, diagnostics, hover information, completion, formatting and a run command.
+GCC is required to compile programs. If it is missing, the installer asks before attempting to install it using your system's package manager. On Linux, Clang 16 or later can take its place. If VS Code is installed, the script also sets up the [Cypra extension](tools/vscode/README.md), which provides syntax highlighting, diagnostics, hover information, completion, formatting and a run command.
 
 ### Write your first program
 
@@ -118,7 +118,7 @@ program.cyp:2:7: error: expected str for parameter 'name' of greet() but got int
   hint: convert with str(x) or an f-string
 ```
 
-Numerical loops can use vector instructions selected at runtime for the CPU. The compiler also recognizes certain matrix multiplication and CRC patterns and replaces them with specialized kernels.
+Numerical loops can use vector instructions selected at runtime for the CPU. Iterations of a loop run side by side when the compiler can prove that they do not depend on one another. Loops over bits, such as CRC checksums, are recognized by what they calculate and not by how they are written, and matrix products by their form; both get specialized kernels.
 
 ## Parallel code on the CPU and GPU
 
@@ -148,7 +148,7 @@ The `@gpu` decorator tells Cypra to execute eligible `parallel for` loops on the
 
 There is no separate kernel declaration in this example. Supported operations and GPU restrictions are documented in the [GPU guide](docs/games/gpu.md).
 
-For CPU concurrency, Cypra also provides `spawn` and channels. The race checker catches many conflicting accesses at compile time and some at runtime; it is not yet a complete data-race guarantee. See the [known limitation](docs/SPEC.md#11-concurrency-without-data-races).
+For CPU concurrency, Cypra also provides `spawn` and channels. Conflicting accesses in parallel code are compile errors: the gap that the race checker of 0.1 had is closed in 0.2.0. Where only the running program can tell whether two names mean the same list, the loop looks before it starts and raises `RuntimeError` or runs its iterations in order. `extern` functions and `@gpu(races=True)` are outside of this. If a data race gets through anyway, it is a bug that we want to know about. See the [specification](docs/SPEC.md#11-concurrency-without-data-races).
 
 ## Benchmarks
 
@@ -307,8 +307,8 @@ The following checks were completed before this release:
 
 | Check | Result |
 |---|---|
-| complete test suite, Windows / Linux | 955 of 955 / 954 of 954 |
-| the same programs with loops on all cores (`--cores`), Linux | 934 of 934 |
+| complete test suite of 0.1.2, Windows / Linux | 989 of 989 / 988 of 988 |
+| the same programs with loops on all cores (`--cores`), Linux, 0.1.2 | 968 of 968 |
 | a garbage collection at every allocation (less often where that takes too long), 817 programs, Linux | no wrong result |
 | damaged input for every parser of the library, 24 runs, half of them under the address sanitizer | no crash |
 | tests of loops on the graphics card, on a Tesla T4 (CUDA) | 180 of 180 |
@@ -343,19 +343,18 @@ Options: `--debug` (full call stack in error reports, no optimisation), `--nativ
 | `None` / null errors | at run time | compile time | compile time where a type is written `T?`, otherwise at run time |
 | Memory management | reference counting + GC | ownership, borrow checker | tracing GC, nothing to write |
 | Integer overflow | big integers | panics in debug builds; wraps in release builds unless the checks are switched on | raises `OverflowError` |
-| Data races | possible; the GIL protects the interpreter, not the logic of a program | safe code has none: compile time | most are found at compile time, some when the loop starts; [one known gap](docs/SPEC.md#11-concurrency-without-data-races) |
+| Data races | possible; the GIL protects the interpreter, not the logic of a program | safe code has none: compile time | refused at compile time, for some lists [when the loop starts](docs/SPEC.md#11-concurrency-without-data-races) |
 | Output | needs an interpreter | executable | executable |
 
 ## Status and limitations
 
-Cypra v0.1 is an experimental language, intended for exploration, testing and feedback rather than critical production workloads. Syntax, APIs and implementation details may change.
+Cypra 0.2 is an experimental language, intended for exploration, testing and feedback rather than critical production workloads. Syntax, APIs and implementation details may change.
 
 - **Platforms:** developed on Windows x86-64 with GCC 16 and tested on Linux x86-64 with GCC 13. macOS and ARM code paths exist but are untested.
 - **Python compatibility:** Cypra is an independent language, not a Python implementation. PyPI packages do not run on it. Dynamic features such as `eval` and runtime-defined attributes are not supported; variables and containers have fixed types.
 - **Numerical types:** `int` is 64-bit. Arbitrary-precision integers are available through `bigint.BigInt`, with additional cost.
 - **Ecosystem:** the [standard library](docs/LIBRARY.md) has more than 120 modules, including HTTPS support through `requests`. There is no package manager or database support yet.
 - **Compilation:** the first execution of a program can take seconds because `cypra run` invokes GCC.
-- **Concurrency:** a known aliasing gap in the race checker can allow a parallel loop to read old or new values when a list is written and also accessed through another object. Details are in the [specification](docs/SPEC.md#11-concurrency-without-data-races).
 
 ## Documentation
 

@@ -1535,20 +1535,20 @@ static void test_threads(void) {
 /* ------------------------------------------------------------------ crashes, run in a child process */
 
 /* noipa: the reports are compared call by call, so there must be no clones */
-static __attribute__((noipa)) i64 parse(i64 n) {
+static CY_NOIPA i64 parse(i64 n) {
   static const CyLoc loc = { "build/gc/sample.cyp", "parse", 3, 12 };
   if (n > 2) cy_fail_index(n, 3, &loc);
   return n + 1;
 }
-static __attribute__((noipa)) i64 program(i64 n) { return parse(n) + 1; }
-static __attribute__((noipa)) i64 pong(i64 n);
-static __attribute__((noipa)) i64 ping(i64 n) { volatile i64 r = n ? pong(n - 1) : parse(7); return r + 1; }
-static __attribute__((noipa)) i64 pong(i64 n) { volatile i64 r = ping(n); return r + 2; }
-static __attribute__((noipa)) i64 deep(i64 n) { volatile i64 r = n ? deep(n - 1) : parse(9); return r + 1; }
-static __attribute__((noipa)) i64 left(i64 n, u32 s);
-static __attribute__((noipa)) i64 right(i64 n, u32 s) { s = s * 1103515245 + 12345; volatile i64 r = !n ? parse(8) : s >> 16 & 1 ? left(n - 1, s) : right(n - 1, s); return r + 1; }
-static __attribute__((noipa)) i64 left(i64 n, u32 s) { s = s * 1103515245 + 54321; volatile i64 r = !n ? parse(8) : s >> 16 & 1 ? right(n - 1, s) : left(n - 1, s); return r + 2; }
-static __attribute__((noipa)) i64 forever(i64 n) { volatile i64 r = n < 0 ? 1 : forever(n + 1); return r + 1; }
+static CY_NOIPA i64 program(i64 n) { return parse(n) + 1; }
+static CY_NOIPA i64 pong(i64 n);
+static CY_NOIPA i64 ping(i64 n) { volatile i64 r = n ? pong(n - 1) : parse(7); return r + 1; }
+static CY_NOIPA i64 pong(i64 n) { volatile i64 r = ping(n); return r + 2; }
+static CY_NOIPA i64 deep(i64 n) { volatile i64 r = n ? deep(n - 1) : parse(9); return r + 1; }
+static CY_NOIPA i64 left(i64 n, u32 s);
+static CY_NOIPA i64 right(i64 n, u32 s) { s = s * 1103515245 + 12345; volatile i64 r = !n ? parse(8) : s >> 16 & 1 ? left(n - 1, s) : right(n - 1, s); return r + 1; }
+static CY_NOIPA i64 left(i64 n, u32 s) { s = s * 1103515245 + 54321; volatile i64 r = !n ? parse(8) : s >> 16 & 1 ? right(n - 1, s) : left(n - 1, s); return r + 2; }
+static CY_NOIPA i64 forever(i64 n) { volatile i64 r = n < 0 ? 1 : forever(n + 1); return r + 1; }
 const CyFuncInfo cy_funcs[] = {
   { parse, "parse", "build/gc/sample.cyp", 2 }, { program, "main", "build/gc/sample.cyp", 20 }, { deep, "deep", "build/gc/sample.cyp", 30 },
   { forever, "forever", "build/gc/sample.cyp", 40 }, { ping, "ping", "build/gc/sample.cyp", 50 }, { pong, "pong", "build/gc/sample.cyp", 60 },

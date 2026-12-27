@@ -220,13 +220,15 @@ impl Checker {
             EK::Cmp(..) => self.cond_value(fx, e)?.0,
             EK::Cond(c, a, b) => {
                 let literal = matches!(c.kind, EK::Bool(_));
-                let (c, f) = self.cond(fx, c)?;
+                let (test, f) = self.cond(fx, c)?;
+                let (pre, c) = decided(c, test);
                 let base = fx.flow.clone();
                 if let (TX::Bool(k), false) = (&c.k, literal) {
                     // decided by the types of a template: the other branch need not type-check
                     let (facts, vars) = if *k { (&f.yes, &f.yes_vars) } else { (&f.no, &f.no_vars) };
                     self.apply(fx, facts, vars);
-                    return self.value(fx, if *k { a } else { b }, want);
+                    let r = self.value(fx, if *k { a } else { b }, want)?;
+                    return Ok(self.wrap_pre(pre, r));
                 }
                 // an optional is wanted: a branch other than None is checked for the type inside (see unite)
                 let inner = want.and_then(|w| match *self.t.k(w) {
@@ -651,6 +653,10 @@ impl Checker {
                 FPart::Expr { e, conv, spec } => {
                     let text;
                     let e = match &e.kind {
+                        _ if *conv == b'a' => {
+                            text = text_of(e, "!ascii");
+                            &text
+                        }
                         // {x if ok else ""}: only the texts are needed, so the types may differ
                         EK::Cond(..) if spec.is_empty() => {
                             text = text_of(e, if *conv == b'r' { "!repr" } else { "!str" });
@@ -658,7 +664,23 @@ impl Checker {
                         }
                         _ => e,
                     };
+                    let logic = if spec.is_empty() { self.logic_text(fx, e, if *conv == b'r' { "!repr" } else { "!str" })? } else { None };
+                    if let Some(v) = logic {
+                        out.push(FP::Val(v, false, None));
+                        continue;
+                    }
                     let v = self.value(fx, e, None)?;
+                    // some class of the object, or a class below the type, has a format of its own
+                    let own = match *self.t.k(v.ty) {
+                        TyK::Opt(x) => spec.is_empty() && (self.only_below(x, "__format__") || self.adt(x).is_some() && self.find_method(x, "__format__")?.is_some()),
+                        _ => self.only_below(v.ty, "__format__"),
+                    };
+                    if own && *conv == 0 {
+                        let s = self.fparts(fx, spec)?;
+                        let r = self.formatted(fx, v, te(TX::FStr(s), STR, e.span), e.span)?;
+                        out.push(FP::Val(r, false, None));
+                        continue;
+                    }
                     if self.adt(v.ty).is_some() && *conv == 0 && self.find_method(v.ty, "__format__")?.is_some() {
                         let s = self.fparts(fx, spec)?;
                         let s = te(TX::FStr(s), STR, e.span);
@@ -675,6 +697,27 @@ impl Checker {
                         let s = te(TX::FStr(s), STR, e.span);
                         let Some(Sym::Func(d)) = self.modules[self.prelude].names.get("_format_bool").cloned() else { unreachable!() };
                         let r = self.call_def(fx, &d, self.prelude, None, super::calls::te_args(vec![v, s]), None, e.span)?;
+                        out.push(FP::Val(r, false, None));
+                        continue;
+                    }
+                    let below = if *conv == 0 { self.formats_below(v.ty) } else { vec![] };
+                    if *conv == 0 && (!below.is_empty() || !spec.is_empty() && self.no_format(v.ty)) {
+                        // object.__format__: TypeError, unless the specification turns out to be empty. A subclass may have one of its own.
+                        let s = self.fparts(fx, spec)?;
+                        let s = te(TX::FStr(s), STR, e.span);
+                        let Some(Sym::Func(d)) = self.modules[self.prelude].names.get("_format_object").cloned() else { unreachable!() };
+                        let sp = e.span;
+                        let r = self.with_temp(fx, v, |c, fx, v| c.with_temp(fx, s, |c, fx, s| {
+                            let mut r = c.call_def(fx, &d, c.prelude, None, super::calls::te_args(vec![v.clone(), s.clone()]), None, sp)?;
+                            for sub in below {
+                                c.class_inst(sub)?;
+                                let own = te(TX::Cast(bx(v.clone()), false), sub, sp);
+                                let own = c.method_call_te(fx, own, "__format__", vec![s.clone()], sp)?;
+                                let own = c.coerce(fx, own, STR, "the result of __format__")?;
+                                r = te(TX::Cond(bx(te(TX::IsInst(bx(v.clone()), sub), BOOL, sp)), bx(own), bx(r)), STR, sp);
+                            }
+                            Ok(r)
+                        }))?;
                         out.push(FP::Val(r, false, None));
                         continue;
                     }
@@ -704,6 +747,40 @@ impl Checker {
         Ok(out)
     }
 
+    /// The text of an object whose class decides how it is formatted, or of None
+    fn formatted(&mut self, fx: &mut Fx, v: TE, spec: TE, sp: Span) -> Res<TE> {
+        let TyK::Opt(x) = *self.t.k(v.ty) else {
+            let r = self.send(fx, v, "$format", vec![spec], sp)?;
+            return self.coerce(fx, r, STR, "the result of __format__");
+        };
+        self.with_temp(fx, v, |c, fx, v| {
+            let none = te(TX::IsNone(bx(v.clone())), BOOL, sp);
+            let some = c.formatted(fx, te(TX::Unwrap(bx(v), false), x, sp), spec, sp)?;
+            Ok(te(TX::Cond(bx(none), bx(te(TX::Str("None".into()), STR, sp)), bx(some)), STR, sp))
+        })
+    }
+
+    /// Is this a class of the program, or a tuple, without a __format__ of its own? A struct of Cypra has no model in Python, and is padded as its text.
+    fn no_format(&self, t: Ty) -> bool {
+        let Some((c, _)) = self.adt(t) else { return false };
+        let d = self.class_def(c);
+        let own = !self.modules[self.classes[c as usize].module].is_std;
+        self.is_vartuple(t).is_some() || own && match d.kind {
+            ClassKind::Class | ClassKind::Trait => true,
+            ClassKind::Struct => d.named || d.data.is_some(),
+            ClassKind::Enum => false,
+        }
+    }
+
+    /// The subclasses that have a __format__ although this class has none, the ones further down behind the ones above them
+    fn formats_below(&mut self, t: Ty) -> Vec<Ty> {
+        let Some((c, _)) = self.adt(t).filter(|(c, a)| a.is_empty() && self.class_def(*c).kind == ClassKind::Class) else { return vec![] };
+        let has = |k: u32| self.class_def(k).methods.iter().any(|m| m.name == "__format__");
+        let mut v: Vec<u32> = (0..self.classes.len() as u32).filter(|k| *k != c && has(*k) && self.class_def(*k).tparams.is_empty() && self.derives(*k, c)).collect();
+        v.sort_by_key(|k| (0..200).scan(Some(*k), |s, _| { *s = s.and_then(|x| self.base_of(x)); *s }).count());
+        v.into_iter().map(|k| self.t.mk(TyK::Adt(k, vec![]))).collect()
+    }
+
     pub fn need(&mut self, n: Need, t: Ty, sp: Span) {
         self.needs.push((n, t, sp, self.checking.last().copied()));
     }
@@ -716,6 +793,9 @@ impl Checker {
             if !fx.flow.assigned.contains(&Var::L(l)) && !fx.flow.dead {
                 if let Some(r) = self.maybe_assigned(fx, Var::L(l), info.ty, n, sp, want)? {
                     return Ok(r);
+                }
+                if fx.ended.contains(&Var::L(l)) && fx.par.is_none() && !fx.split.contains(n) {
+                    return Ok(self.checked_local(fx, l, sp));
                 }
                 // a nested function may have set it, or this is one and its variable is a cell: the cell knows
                 if fx.unsure.contains(&l) || (matches!(info.store, Store::Cell) && fx.rebound.contains(n)) && fx.par.is_none() {
@@ -918,6 +998,7 @@ impl Checker {
                         }
                         let mut others = false; // a function may have set it
                         syntax::globals_of_functions(&self.modules[fx.module].stmts, &mut |x| others |= x == n);
+                        others |= fx.ended.contains(&Var::G(g));
                         if let Some(at) = fx.deleted.get(&Var::G(g)).filter(|_| !others) {
                             return Err(Error::new(sp, format!("'{n}' was deleted")).note("by this 'del'", *at));
                         }
@@ -936,7 +1017,8 @@ impl Checker {
                 } else {
                     self.globals[g as usize].used_in_fn = true;
                 }
-                let checked = !(fx.is_module && same_module) && !ready;
+                let gone = !self.modules[self.globals[g as usize].module].gone.is_empty() && self.modules[self.globals[g as usize].module].gone.contains(&self.globals[g as usize].name);
+                let checked = !(fx.is_module && same_module) && !ready || gone;
                 self.globals[g as usize].needs_flag |= checked;
                 let v = te(TX::Global { id: g, checked }, ty, sp);
                 Ok(match fx.flow.narrow.get(&format!("G{g}")) {
@@ -1228,15 +1310,18 @@ impl Checker {
         match &e.kind {
             EK::Not(x) => {
                 let (v, c) = self.cond(fx, x)?;
-                let v = if let TX::Bool(b) = v.k { te(TX::Bool(!b), BOOL, sp) } else { te(TX::Not(bx(v)), BOOL, sp) };
+                let (pre, v) = decided(x, v);
+                let v = if let TX::Bool(b) = v.k { self.wrap_pre(pre, te(TX::Bool(!b), BOOL, sp)) } else { te(TX::Not(bx(v)), BOOL, sp) };
                 Ok((v, Cond { yes: c.no, no: c.yes, yes_vars: c.no_vars, no_vars: c.yes_vars }))
             }
             EK::And(a, b) | EK::Or(a, b) => {
                 let and = matches!(e.kind, EK::And(..));
                 let (x, ca) = self.cond(fx, a)?;
+                let (pre, x) = decided(a, x);
                 if let TX::Bool(k) = x.k {
                     // decided at compile time (e.g. isinstance in a template): the other side may not even type-check
-                    return if k == and { self.cond(fx, b) } else { Ok((x, Cond::default())) };
+                    let (r, c) = if k == and { self.cond(fx, b)? } else { (x, Cond::default()) };
+                    return Ok((self.wrap_pre(pre, r), c));
                 }
                 let saved = fx.flow.clone();
                 if and {
@@ -1296,6 +1381,14 @@ impl Checker {
                 let is = matches!(rest[0].0, CmpOp::Is | CmpOp::Eq);
                 if matches!(v.k, TX::None) {
                     return Ok((te(TX::Bool(is), BOOL, sp), Cond::default()));
+                }
+                if matches!(rest[0].0, CmpOp::Eq | CmpOp::Ne) {
+                    // an object with an __eq__ of its own may be equal to None
+                    let inner = match *self.t.k(v.ty) { TyK::Opt(t) => t, _ => v.ty };
+                    let fact: Facts = self.path(fx, a).map(|p| vec![(p, inner)]).unwrap_or_default();
+                    if let Some(r) = self.equals_none(fx, v.clone(), !is, sp)? {
+                        return Ok((r, if is { Cond { no: fact, ..Cond::default() } } else { Cond { yes: fact, ..Cond::default() } }));
+                    }
                 }
                 if let TX::Local(l) = v.k {
                     // `def f(x=None)` called without x: decided at compile time
@@ -1470,7 +1563,7 @@ impl Checker {
                             Some(t) => c.resolve_type(&t, fx.module, &fx.tparams.clone())?,
                             None => return err(x.span, "expected a type"),
                         };
-                        let one = c.is_instance(t.clone(), ty, sp)?;
+                        let one = c.is_instance(fx.module, t.clone(), ty, sp)?;
                         if single {
                             if let Some(p) = c.path(fx, &args[0].value) {
                                 fact.push((p, ty));
@@ -1492,9 +1585,21 @@ impl Checker {
                 let fact = if self.adt(v0.ty).is_some() || matches!(self.t.k(v0.ty), TyK::Opt(_)) { fact } else { vec![] };
                 Ok((r, Cond { yes: fact, ..Cond::default() }))
             }
+            // the object may be of a subclass that has the attribute: then the program uses it next
+            EK::Call(f, args) if args.len() == 2 && matches!((&f.kind, &args[1].value.kind), (EK::Name(n), EK::Str(_)) if n == "hasattr" && !fx.names.contains_key(n)) => {
+                let r = self.value(fx, e, None)?;
+                let mut c = Cond::default();
+                if let (false, Some(p), EK::Str(n)) = (matches!(r.k, TX::Bool(_)), self.path(fx, &args[0].value), &args[1].value.kind) {
+                    c.yes.push((Self::fact_of(&p, n), BOOL));
+                }
+                Ok((r, c))
+            }
             EK::Call(f, args) if matches!(&f.kind, EK::Name(n) if n == "callable" && !fx.names.contains_key(n)) && args.len() == 1 => {
                 let r = self.value(fx, e, None)?;
                 let mut c = Cond::default();
+                if let (TX::CallVirt(..), Some(p)) = (&r.k, self.path(fx, &args[0].value)) {
+                    c.yes.push((Self::fact_of(&p, "__call__"), BOOL));
+                }
                 if let (TX::Not(_), Some(p)) = (&r.k, self.path(fx, &args[0].value)) {
                     let v = self.value(fx, &args[0].value, None)?; // an optional function: there is one
                     if let TyK::Opt(t) = *self.t.k(v.ty) {
@@ -1519,10 +1624,11 @@ impl Checker {
         }
     }
 
-    pub fn is_instance(&mut self, v: TE, ty: Ty, sp: Span) -> Res<TE> {
+    /// The test in the code of `module`. In a program a bool is an int, as in Python; the library tells the two types apart.
+    pub fn is_instance(&mut self, module: ModId, v: TE, ty: Ty, sp: Span) -> Res<TE> {
         if let TyK::Opt(t) = *self.t.k(v.ty) {
             let inner = te(TX::Unwrap(bx(v.clone()), false), t, sp);
-            let i = self.is_instance(inner, ty, sp)?;
+            let i = self.is_instance(module, inner, ty, sp)?;
             if matches!(i.k, TX::Bool(false)) {
                 return Ok(i);
             }
@@ -1535,13 +1641,14 @@ impl Checker {
             }
             if matches!(self.kind_of(v.ty), Some(ClassKind::Class | ClassKind::Trait)) {
                 self.class_inst(ty)?;
+                self.runtime_errors(ty)?;
                 return Ok(te(TX::IsInst(bx(v), ty), BOOL, sp));
             }
             return Ok(te(TX::Bool(false), BOOL, sp));
         }
         // static answer for templates
         let (a, b) = (self.t.settle(v.ty), self.t.resolve(ty));
-        Ok(te(TX::Bool(a == b), BOOL, sp))
+        Ok(te(TX::Bool(a == b || a == BOOL && b == INT && !self.modules[module].is_std), BOOL, sp))
     }
 
     fn is_range_call(&self, fx: &Fx, e: &Expr) -> bool {
@@ -1609,7 +1716,7 @@ impl Checker {
                     }
                     let mut acc = te(TX::Bool(false), BOOL, sp);
                     for (i, y) in vals.into_iter().enumerate() {
-                        let one = c.compare(fx, CmpOp::Eq, t.clone(), y, sp)?;
+                        let one = c.equals_element(fx, t.clone(), y, sp)?;
                         acc = if i == 0 { one } else { te(TX::Or(bx(acc), bx(one)), BOOL, sp) };
                     }
                     acc
@@ -1626,8 +1733,10 @@ impl Checker {
                     let hi = b.pop().unwrap();
                     let lo = b.pop().unwrap_or(te(TX::Int(0), INT, sp));
                     let p = c.compare(fx, CmpOp::Ge, t.clone(), lo, sp)?;
-                    let q = c.compare(fx, CmpOp::Lt, t, hi, sp)?;
-                    te(TX::And(bx(p), bx(q)), BOOL, sp)
+                    let q = c.compare(fx, CmpOp::Lt, t.clone(), hi, sp)?;
+                    let both = te(TX::And(bx(p), bx(q)), BOOL, sp);
+                    // 2.5 lies between the ends, but the range does not have it (nan and inf are out by now)
+                    if c.t.is_float(t.ty) { te(TX::And(bx(both), bx(te(TX::Op("float.is_integer", vec![t]), BOOL, sp))), BOOL, sp) } else { both }
                 }
                 _ => unreachable!(),
             };
@@ -1641,6 +1750,10 @@ impl Checker {
         match self.t.k(v.ty).clone() {
             TyK::Bool => Ok(v),
             TyK::Adt(..) => {
+                if self.only_below(v.ty, "__bool__") || self.only_below(v.ty, "__len__") && self.find_method(v.ty, "__bool__")?.is_none() {
+                    let r = self.send(fx, v, "$bool", vec![], sp)?;
+                    return self.truthy(fx, r);
+                }
                 for m in ["__bool__", "__len__"] {
                     if self.find_method(v.ty, m)?.is_some() {
                         let r = self.method_call(fx, v, m, &[], None, sp)?;
@@ -1650,7 +1763,7 @@ impl Checker {
                 Ok(te(TX::Truthy(bx(v)), BOOL, sp))
             }
             // `if queue:` where it may be None: an empty queue is false as well
-            TyK::Opt(t) if self.adt(t).is_some() && (self.find_method(t, "__bool__")?.is_some() || self.find_method(t, "__len__")?.is_some()) => self.with_temp(fx, v, |c, fx, v| {
+            TyK::Opt(t) if self.adt(t).is_some() && (self.find_method(t, "__bool__")?.is_some() || self.find_method(t, "__len__")?.is_some() || self.only_below(t, "__bool__") || self.only_below(t, "__len__")) => self.with_temp(fx, v, |c, fx, v| {
                 let there = te(TX::Not(bx(te(TX::IsNone(bx(v.clone())), BOOL, sp))), BOOL, sp);
                 let itself = c.truthy(fx, te(TX::Unwrap(bx(v), false), t, sp))?;
                 Ok(te(TX::And(bx(there), bx(itself)), BOOL, sp))
@@ -1682,9 +1795,14 @@ impl Checker {
     /// Conditions narrow between the operands; other operands use value semantics like Python.
     fn and_or(&mut self, fx: &mut Fx, a: &Expr, b: &Expr, and: bool, want: Option<Ty>, sp: Span) -> Res<(TE, Cond)> {
         let (l, cl) = self.logic(fx, a, want)?;
+        let (pre, l) = decided(a, l);
         if let (TX::Bool(k), BOOL) = (&l.k, self.t.sh(l.ty)) {
             if *k != and {
-                return Ok((l, Cond::default())); // decided at compile time: the other side is dead code
+                return Ok((self.wrap_pre(pre, l), Cond::default())); // decided at compile time: the other side is dead code
+            }
+            if !pre.is_empty() {
+                let (r, c) = self.logic(fx, b, want)?;
+                return Ok((self.wrap_pre(pre, r), c));
             }
         }
         if matches!(l.k, TX::None) && matches!(a.kind, EK::Name(_)) {
@@ -1726,6 +1844,7 @@ impl Checker {
                 return Ok((node(l, r), c));
             }
             if matches!(self.t.k(r.ty), TyK::Opt(_)) {
+                self.lossy = true;
                 let r = self.truthy(fx, r)?;
                 return Ok((node(l, r), c));
             }
@@ -1733,6 +1852,7 @@ impl Checker {
                 .hint("use 'x if cond else y' to choose between values"));
         }
         if self.t.sh(r.ty) == BOOL {
+            self.lossy = true;
             let l = self.truthy(fx, l)?;
             return Ok((node(l, r), c));
         }
@@ -1747,12 +1867,27 @@ impl Checker {
             }
         }
         // `x and x.y`: optional result when x is optional
-        if and && matches!(self.t.k(l.ty), TyK::Opt(_)) {
-            let ty = self.t.opt(r.ty);
+        if let (true, TyK::Opt(t)) = (and, self.t.k(l.ty).clone()) {
+            // 0 and "" are values of their own when both sides have one type; an object that counts as true leaves only None
+            let ty = match self.t.k(r.ty) {
+                TyK::Opt(_) => r.ty,
+                _ => match self.join(t, r.ty)? {
+                    Some(j) if !matches!(self.t.k(j), TyK::Opt(_)) => self.t.opt(j),
+                    _ => self.t.opt(r.ty),
+                },
+            };
+            let sides = self.adt(t).is_none();
             let v = self.with_temp(fx, l, |c, fx, v| {
-                let test = c.truthy(fx, v)?;
+                let test = c.truthy(fx, v.clone())?;
                 let r = c.coerce(fx, r, ty, "this value")?;
-                Ok(te(TX::Cond(bx(test), bx(r), bx(te(TX::None, ty, sp))), ty, sp))
+                let l = match c.convert(Some(fx), v, ty)? {
+                    Ok(l) => l,
+                    Err(_) => {
+                        c.lossy |= sides;
+                        te(TX::None, ty, sp)
+                    }
+                };
+                Ok(te(TX::Cond(bx(test), bx(r), bx(l)), ty, sp))
             })?;
             return Ok((v, c));
         }
@@ -1763,6 +1898,72 @@ impl Checker {
             Ok(if and { te(TX::Cond(bx(test), bx(r), bx(v)), ty, sp) } else { te(TX::Cond(bx(test), bx(v), bx(r)), ty, sp) })
         })?;
         Ok((v, Cond::default()))
+    }
+
+    /// The text of `a and b` when only that is needed, as in print(n and n > 3): the sides may have different types then, for which there is no value that could be
+    /// either of them. None: the value has all that there is to see.
+    pub fn logic_text(&mut self, fx: &mut Fx, e: &Expr, show: &str) -> Res<Option<TE>> {
+        let mut x = e;
+        while let EK::Paren(y) = &x.kind {
+            x = y;
+        }
+        if !matches!(x.kind, EK::And(..) | EK::Or(..)) {
+            return Ok(None);
+        }
+        let (before, lossy) = (self.state(fx), std::mem::replace(&mut self.lossy, false));
+        let r = self.value(fx, x, None);
+        let lost = std::mem::replace(&mut self.lossy, lossy);
+        self.back_to(fx, before);
+        if !lost && r.is_ok() || fx.restart {
+            return Ok(None);
+        }
+        // the same operators next to each other are read from the left: (a and b) and c is a and (b and c)
+        let and = matches!(x.kind, EK::And(..));
+        let mut sides = vec![];
+        let mut at = x;
+        loop {
+            match &at.kind {
+                EK::Paren(y) => at = y,
+                EK::And(a, b) if and => {
+                    sides.push(&**b);
+                    at = a;
+                }
+                EK::Or(a, b) if !and => {
+                    sides.push(&**b);
+                    at = a;
+                }
+                _ => break,
+            }
+        }
+        sides.push(at);
+        let before = self.state(fx);
+        Ok(match self.side_text(fx, &sides, and, show, e.span) {
+            Ok(t) => Some(t),
+            Err(_) if r.is_err() => {
+                self.back_to(fx, before); // the error of the value says what is wrong
+                None
+            }
+            Err(e) => return Err(e),
+        })
+    }
+    /// `sides`: the last one is the leftmost
+    fn side_text(&mut self, fx: &mut Fx, sides: &[&Expr], and: bool, show: &str, sp: Span) -> Res<TE> {
+        let (a, rest) = sides.split_last().unwrap();
+        if rest.is_empty() {
+            return self.value(fx, &text_of(a, show), Some(STR));
+        }
+        let (l, facts) = self.logic(fx, a, None)?;
+        let before = fx.flow.clone();
+        let (f, v) = if and { (facts.yes, facts.yes_vars) } else { (facts.no, facts.no_vars) };
+        self.apply(fx, &f, &v);
+        let r = self.side_text(fx, rest, and, show, sp)?;
+        fx.flow = before;
+        self.with_temp(fx, l, |c, fx, v| {
+            let test = c.truthy(fx, v.clone())?;
+            c.need(Need::Show, v.ty, sp);
+            let l = te(TX::Op(if show == "!repr" { "repr" } else { "str" }, vec![v]), STR, sp);
+            Ok(if and { te(TX::Cond(bx(test), bx(r), bx(l)), STR, sp) } else { te(TX::Cond(bx(test), bx(l), bx(r)), STR, sp) })
+        })
     }
 
     // ---------------------------------------------------------------- operators
@@ -1899,6 +2100,9 @@ impl Checker {
     }
 
     fn dunder_call(&mut self, fx: &mut Fx, op: BinOp, l: &TE, r: &TE, sp: Span) -> Res<Option<TE>> {
+        if let Some(v) = self.operate_objects(fx, op, l, r, sp)? {
+            return Ok(Some(v));
+        }
         let m = format!("__{}__", op.dunder());
         if self.adt(l.ty).is_some() && self.find_method(l.ty, &m)?.is_some() {
             return Ok(Some(self.method_call_te(fx, l.clone(), &m, vec![r.clone()], sp)?));
@@ -2149,6 +2353,9 @@ impl Checker {
                 Err(y) => Err(c.mismatch(&y, ty, "this comparison")),
             }));
         }
+        if let Some(v) = self.compare_objects(fx, op, &l, &r, sp)? {
+            return if matches!(self.t.k(v.ty), TyK::Unit) { self.truthy(fx, v) } else { Ok(v) };
+        }
         if self.adt(l.ty).is_some() {
             let (m, swap, neg): (&[(&str, bool, bool)], _, _) = match op {
                 Eq => (&[("__eq__", false, false)], 0, 0),
@@ -2179,7 +2386,7 @@ impl Checker {
                 Gt => "__gt__",
                 _ => "__ge__",
             };
-            if self.find_method(r.ty, m)?.is_some() {
+            if self.find_method(r.ty, m)?.is_some() || self.only_below(r.ty, m) {
                 return self.with_temp(fx, l, |c, fx, l| c.with_temp(fx, r, |c, fx, r| c.compare(fx, op.flip(), r, l, sp)));
             }
         }
@@ -2352,11 +2559,11 @@ impl Checker {
             TyK::Set(t) => (t, "in.set", Need::Hash),
             TyK::Dict(t, _) => (t, "in.dict", Need::Hash),
             TyK::Str => (STR, "in.str", Need::Eq),
-            TyK::Adt(..) if self.find_method(r.ty, "__contains__")?.is_some() => {
+            TyK::Adt(..) if self.find_method(r.ty, "__contains__")?.is_some() || self.only_below(r.ty, "__contains__") && self.find_method(r.ty, "__iter__")?.is_some() => {
                 // x in box: x is evaluated first
                 let mut pre = vec![];
                 let l = if self.comes_first(fx, &l, &[&r]) { self.before(fx, l, &mut pre)? } else { l };
-                let v = self.method_call_te(fx, r, "__contains__", vec![l], sp)?;
+                let v = if self.only_below(r.ty, "__contains__") { self.send(fx, r, "$in", vec![l], sp)? } else { self.method_call_te(fx, r, "__contains__", vec![l], sp)? };
                 let v = self.truthy(fx, v)?;
                 return Ok(self.wrap_pre(pre, v));
             }
@@ -2379,7 +2586,7 @@ impl Checker {
                                 continue; // values of unrelated types are never equal
                             }
                             let x = te(TX::TupleGet(bx(r.clone()), i as u32), *ty, sp);
-                            let e = c.compare(fx, CmpOp::Eq, l.clone(), x, sp)?;
+                            let e = c.equals_element(fx, l.clone(), x, sp)?;
                             acc = Some(match acc {
                                 Some(a) => te(TX::Or(bx(a), bx(e)), BOOL, sp),
                                 None => e,
@@ -2430,6 +2637,7 @@ impl Checker {
     /// Resolves an expression that names a class.
     pub fn class_of(&self, fx: &Fx, e: &Expr) -> Option<u32> {
         match &e.kind {
+            EK::Name(n) if n.starts_with("$class") => n[6..].parse().ok(),
             EK::Name(n) if !fx.names.contains_key(n) => match self.lookup(fx.module, n) {
                 _ if fx.tparams.contains_key(n) => self.adt(fx.tparams[n]).map(|x| x.0),
                 Some(Sym::Class(c)) => Some(c),
@@ -2482,7 +2690,19 @@ impl Checker {
                         return self.super_call(fx, n, &[], want, sp);
                     }
                     if self.find_method(p, n)?.is_none() {
-                        return self.attr(fx, whole, &name_expr("self", b.span), n, want);
+                        // the attribute of the class above, not the one that hides it
+                        let (c, _) = self.adt(p).unwrap();
+                        if let Some(v) = self.class_var(fx, c, n, sp)? {
+                            return Ok(v);
+                        }
+                        let mut at = Some(c);
+                        while let Some(k) = at {
+                            if self.class_def(k).fields.iter().any(|f| f.name == n && f.default.is_some()) {
+                                return self.class_member(fx, k, n, want, sp);
+                            }
+                            at = self.base_of(k);
+                        }
+                        return self.raises(fx, vec![], "AttributeError", format!("'super' object has no attribute '{n}'"), sp);
                     }
                 }
                 return Err(Error::new(sp, format!("super().{n} can only be called here")).hint(format!("write super().{n}(...)")));
@@ -2515,6 +2735,9 @@ impl Checker {
         };
         if let (Some(x), false) = (object, n.starts_with("__")) {
             let v = self.value(fx, x, None)?;
+            if let Some(r) = self.of_class(fx, v.clone(), n, sp)? {
+                return Ok(r);
+            }
             if self.adt(v.ty).is_some() {
                 return self.member(fx, v, n, sp);
             }
@@ -2533,7 +2756,17 @@ impl Checker {
         if let (Some(ty), EK::Name(_)) = (fx.init_of, &b.kind) {
             if self.path(fx, b).as_deref() == Some("L0") {
                 let ci = self.class_inst(ty)?;
-                if let Some(i) = self.class_insts[ci].fields.iter().position(|f| f.name == n) {
+                let place = self.class_insts[ci].fields.iter().position(|f| f.name == n);
+                let c = self.class_insts[ci].def;
+                // an attribute of the class is seen until the object has its own, and a property of a subclass hides the field
+                let hidden = place.is_some_and(|i| {
+                    let unset = !fx.flow.assigned.contains(&Var::F(i as u32)) && self.class_vars().iter().any(|x| x.1 == n && self.derives(c, x.0));
+                    if unset {
+                        self.class_insts[ci].fields[i].late = true;
+                    }
+                    unset || self.property_below(ty, n)
+                });
+                if let Some(i) = place.filter(|_| !hidden) {
                     // a late field may be missing: reading it is checked when the program runs
                     let late = self.class_insts[ci].fields[i].late;
                     if !fx.flow.assigned.contains(&Var::F(i as u32)) && !fx.self_escaped && !fx.flow.dead && !late {
@@ -2549,6 +2782,11 @@ impl Checker {
             }
         }
         let v = self.value(fx, b, None)?;
+        // `if hasattr(x, "n"): x.n` where only classes below the type of x have it
+        if self.was_asked(fx, b, n) && (self.name_below(v.ty, n) || self.asks(fx, v.ty)) && !self.has_name(v.ty, n)? {
+            return self.send(fx, v, &format!("$get {n}"), vec![], sp);
+        }
+        let v = self.still(v, n)?;
         let r = self.member(fx, v, n, sp)?;
         Ok(if matches!(r.k, TX::Field(..)) { self.narrow_path(fx, whole, r) } else { r })
     }
@@ -2581,7 +2819,15 @@ impl Checker {
                 let class = self.class_of(fx, b);
                 let builtin = matches!(&b.kind, EK::Name(n) if matches!(n.as_str(), "int" | "float" | "str" | "bool" | "list" | "dict" | "set" | "tuple") && !fx.names.contains_key(n) && self.lookup(fx.module, n).is_none());
                 let args = vec![Arg { name: None, star: false, value: x.clone() }, Arg { name: None, star: false, value: b.clone() }];
-                let test = mk_expr(EK::Call(Box::new(name_expr("!isinstance", sp)), args), sp);
+                let test = mk_expr(EK::Call(Box::new(name_expr("!isinstance", sp)), args.clone()), sp);
+                let test = if builtin && matches!(&b.kind, EK::Name(n) if n == "int") {
+                    // isinstance(True, int) holds, but type(True) is another type
+                    let bool_too = vec![args[0].clone(), Arg { value: name_expr("!bool", b.span), ..args[1].clone() }];
+                    let other = mk_expr(EK::Not(Box::new(mk_expr(EK::Call(Box::new(name_expr("!isinstance", sp)), bool_too), sp))), sp);
+                    mk_expr(EK::And(Box::new(other), Box::new(test)), sp)
+                } else {
+                    test
+                };
                 if builtin { Some((test, None)) } else { class.map(|c| (test, Some((x, c)))) }
             }
             _ => None,
@@ -2710,9 +2956,45 @@ impl Checker {
         match self.t.k(v.ty).clone() {
             TyK::Adt(c, _) => {
                 let ci = self.class_inst(v.ty)?;
-                if let Some(i) = self.class_insts[ci].fields.iter().position(|f| f.name == n) {
+                let place = self.class_insts[ci].fields.iter().position(|f| f.name == n);
+                if place.is_some() || self.class_vars().iter().any(|x| x.1 == n) {
+                    // a property hides the field or attribute of a class above it
+                    if self.property_first(v.ty, n)?.is_some() {
+                        return self.method_call(fx, v, n, &[], None, sp);
+                    }
+                    if self.property_below(v.ty, n) && !self.exact(fx) {
+                        return self.send(fx, v, &format!("$get {n}"), vec![], sp);
+                    }
+                }
+                if let Some(i) = place {
                     let ty = self.class_insts[ci].fields[i].ty;
-                    return Ok(te(TX::Field(bx(v), i as u32, false), ty, sp));
+                    let late = self.class_insts[ci].fields[i].late;
+                    let field = |v: TE| te(TX::Field(bx(v), i as u32, false), ty, sp);
+                    // while the object has no such field, the attribute of its class is seen
+                    if self.class_vars().iter().any(|x| x.1 == n && self.derives(c, x.0)) {
+                        return self.with_temp(fx, v, |c, fx, v| {
+                            let Some(x) = c.object_class_var(fx, &v, n, sp)? else { return Ok(field(v)) };
+                            // (0.5 in the class and 1 in the object are two floats)
+                            let Some(t) = c.join(ty, x.ty)? else { return Ok(field(v)) };
+                            let (own, x) = (c.coerce(fx, field(v.clone()), t, "this attribute")?, c.coerce(fx, x, t, "this attribute")?);
+                            let has = te(TX::Op("field.has", vec![field(v)]), BOOL, sp);
+                            Ok(te(TX::Cond(bx(has), bx(own), bx(x)), t, sp))
+                        });
+                    }
+                    if late && n != "__getattr__" && self.find_method(v.ty, "__getattr__")?.is_some() {
+                        return self.with_temp(fx, v, |c, fx, v| {
+                            let name = Arg { name: None, star: false, value: mk_expr(EK::Str(n.to_string()), sp) };
+                            let x = c.method_call(fx, v.clone(), "__getattr__", &[name], None, sp)?;
+                            Ok(match c.convert(Some(fx), x, ty)? {
+                                Ok(x) => {
+                                    let has = te(TX::Op("field.has", vec![field(v.clone())]), BOOL, sp);
+                                    te(TX::Cond(bx(has), bx(field(v)), bx(x)), ty, sp)
+                                }
+                                Err(_) => field(v),
+                            })
+                        });
+                    }
+                    return Ok(field(v));
                 }
                 if let Some(x) = self.object_class_var(fx, &v, n, sp)? {
                     return Ok(x);
@@ -2728,6 +3010,10 @@ impl Checker {
                 }
                 if let Some(m) = self.find_method(v.ty, n)? {
                     if m.def.has_decorator("property") {
+                        // a class below may have an attribute in its place
+                        if self.attribute_below(v.ty, n) && !self.exact(fx) {
+                            return self.send(fx, v, &format!("$get {n}"), vec![], sp);
+                        }
                         return self.method_call(fx, v, n, &[], None, sp);
                     }
                     // bound method value
@@ -3022,18 +3308,19 @@ impl Checker {
     /// syntax::cell_names), the generator is a closure instead and reads them when it runs, as in Python.
     fn generator_expr(&mut self, fx: &mut Fx, elt: &Expr, clauses: &[CompFor], sp: Span) -> Res<TE> {
         let mut clauses = clauses.to_vec();
+        let name = if std::mem::take(&mut self.iterator) { ITERATOR } else { "<generator>" };
         if self.lazy(&clauses[0].iter) {
             let (mut pre, names) = (vec![], fx.names.clone());
             clauses[0].iter = self.sources_now(fx, &clauses[0].iter, &mut pre)?;
-            let r = self.generator_of(fx, elt, clauses, sp);
+            let r = self.generator_of(fx, name, elt, clauses, sp);
             fx.leave_names(names);
             return Ok(self.wrap_pre(pre, r?));
         }
-        self.generator_of(fx, elt, clauses, sp)
+        self.generator_of(fx, name, elt, clauses, sp)
     }
     /// `(x for x in zip(f(), g()))`: f and g are called when the generator is made, not when it is asked for its first element. The same for the calls in
     /// calls, and for the variables, which may be assigned again before it runs.
-    fn sources_now(&mut self, fx: &mut Fx, e: &Expr, pre: &mut Vec<TS>) -> Res<Expr> {
+    pub fn sources_now(&mut self, fx: &mut Fx, e: &Expr, pre: &mut Vec<TS>) -> Res<Expr> {
         let sp = e.span;
         let own = |c: &Checker, fx: &Fx, n: &str| fx.names.contains_key(n) || c.lookup(fx.module, n).is_some();
         Ok(match &e.kind {
@@ -3074,7 +3361,7 @@ impl Checker {
             }
         })
     }
-    fn generator_of(&mut self, fx: &mut Fx, elt: &Expr, clauses: Vec<CompFor>, sp: Span) -> Res<TE> {
+    fn generator_of(&mut self, fx: &mut Fx, name: &str, elt: &Expr, clauses: Vec<CompFor>, sp: Span) -> Res<TE> {
         let mut clauses = clauses;
         let mut args = vec![];
         let mut params = vec![];
@@ -3096,7 +3383,7 @@ impl Checker {
             cs[0].iter = name_expr("<it>", sp);
             let body = nest(&cs, Stmt { kind: SK::Yield(Some(elt.clone())), span: elt.span });
             let f = FuncDef {
-                name: "<generator>".into(), tparams: vec![], params: vec![param("<it>".into())], ret: None, body: Some(vec![body]), decorators: vec![],
+                name: name.into(), tparams: vec![], params: vec![param("<it>".into())], ret: None, body: Some(vec![body]), decorators: vec![],
                 is_gen: true, is_lambda: true, ext: None, span: sp,
             };
             syntax::free_names(&f)
@@ -3125,7 +3412,7 @@ impl Checker {
             }
             body.push(nest(&clauses, Stmt { kind: SK::Yield(Some(elt.clone())), span: elt.span }));
             let f = FuncDef {
-                name: "<generator>".into(), tparams: vec![], params: vec![param(n)], ret: None, body: Some(body), decorators: vec![], is_gen: true,
+                name: name.into(), tparams: vec![], params: vec![param(n)], ret: None, body: Some(body), decorators: vec![], is_gen: true,
                 is_lambda: true, ext: None, span: sp,
             };
             let g = self.make_item(fx, &Rc::new(f), sp)?;
@@ -3140,7 +3427,7 @@ impl Checker {
         }
         let body = nest(&clauses, Stmt { kind: SK::Yield(Some(elt.clone())), span: elt.span });
         let mut f = FuncDef {
-            name: "<generator>".into(), tparams: vec![], params: vec![], ret: None, body: Some(vec![body]), decorators: vec![], is_gen: true,
+            name: name.into(), tparams: vec![], params: vec![], ret: None, body: Some(vec![body]), decorators: vec![], is_gen: true,
             is_lambda: false, ext: None, span: sp,
         };
         let mut free: Vec<String> = syntax::free_names(&f).into_iter().filter(|n| fx.names.contains_key(n)).collect();
@@ -3399,6 +3686,19 @@ fn json_expr(e: &Expr) -> Expr {
         EK::Dict(v) if v.is_empty() => call("_dict", e.clone()),
         EK::None => call("_null", mk_expr(EK::Int(0), e.span)),
         _ => call("of", e.clone()),
+    }
+}
+
+/// hasattr(xs[0], "name") as a condition: the types say while compiling which branch runs, so the other one need not fit them, but the object is evaluated. What does
+/// that, and the answer.
+pub fn decided(e: &Expr, test: TE) -> (Vec<TS>, TE) {
+    match &e.kind {
+        EK::Paren(x) | EK::Not(x) => decided(x, test),
+        EK::Call(f, _) if matches!(&f.kind, EK::Name(n) if plain_name(n) == "hasattr") => match test.k {
+            TX::Block(pre, r) if matches!(r.k, TX::Bool(_)) => (pre, *r),
+            k => (vec![], TE { k, ..test }),
+        },
+        _ => (vec![], test),
     }
 }
 

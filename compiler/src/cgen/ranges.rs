@@ -980,6 +980,7 @@ impl Ranges<'_, '_> {
                 if let TX::Local(l) = p.k {
                     self.top_local(l);
                 }
+                if matches!(self.g.c.t.k(p.ty), TyK::List(_)) { self.resized(p, false); }
                 if let Some(t) = self.of_type(p.ty) {
                     if !matches!(self.g.c.t.k(p.ty), TyK::List(_) | TyK::Str) {
                         let (_, sure) = self.arith(*op, p.ty, &Val::of(t.0, t.1), &x, None);
@@ -1537,8 +1538,11 @@ impl Ranges<'_, '_> {
             let before = self.epoch;
             let v = self.eval(e);
             if self.epoch != before {
-                // what the others were compared with may have changed
-                out.iter_mut().for_each(|x| (x.up, x.down, x.sum) = (vec![], vec![], None));
+                // what the others were compared with may have changed; and of a list only the reference is taken, so its length may be another one now: xs[drain(xs)], xs + [xs.pop()]
+                for (x, old) in out.iter_mut().zip(es) {
+                    (x.up, x.down, x.sum) = (vec![], vec![], None);
+                    if matches!(self.g.c.t.k(old.ty), TyK::List(_)) && !matches!(old.k, TX::List(_) | TX::Bytes(_)) && self.g.list_facts(old).len.is_none() { (x.lo, x.hi) = (0, LONGEST); }
+                }
             }
             out.push(v);
         }
@@ -1798,7 +1802,11 @@ impl Ranges<'_, '_> {
         let counted = |me: &Self, t: Ty| matches!(me.g.c.t.k(t), TyK::List(_) | TyK::Str);
         match n {
             "len" if counted(self, v[0].ty) => vals[0].clone(),
-            "len" | "list.count" | "str.count" | "str.index" => Val::of(0, LONGEST),
+            "list.count" => {
+                self.own_changes(e); // it may ask an __eq__ of the program
+                Val::of(0, LONGEST)
+            }
+            "len" | "str.count" | "str.index" => Val::of(0, LONGEST),
             "str.find" | "str.rfind" => Val::of(-1, LONGEST),
             "list.index" => {
                 self.own_changes(e);
@@ -1848,6 +1856,7 @@ impl Ranges<'_, '_> {
             }
             _ if super::sites::RESIZES.contains(&n) => {
                 self.resized(&v[0], false);
+                if self.g.compares(n, v) { self.clobber(&Changes::all()); }
                 Val::any()
             }
             _ => {

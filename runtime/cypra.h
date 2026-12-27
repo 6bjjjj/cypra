@@ -46,6 +46,12 @@ typedef u64 CyV16 __attribute__((vector_size(16), aligned(8)));
 #else
 #define CY_16
 #endif
+/* Nobody may conclude from the inside of this function what it reads or leaves alone. */
+#if defined(__GNUC__) && !defined(__clang__)
+#define CY_NOIPA __attribute__((noipa))
+#else
+#define CY_NOIPA __attribute__((noinline, optnone))
+#endif
 /* The same for level 4: only for lanes, see cgen/masks.rs */
 #define CY_V4 __attribute__((target("avx512f,avx512bw,avx512cd,avx512dq,avx512vl,avx2,bmi,bmi2,lzcnt,popcnt,f16c")))
 /* A function in a C header that gains from newer processors: loops over many elements that the C compiler can turn into vectors.
@@ -596,6 +602,8 @@ extern void (*cy_exit_hook)(void);   /* run first by cy_exit; pybridge.c shuts P
 /* A parcel is a self-contained copy of an object graph (cycles and sharing preserved) outside any heap. */
 typedef struct CyParcel CyParcel;
 CyParcel* cy_pack(const CyObj* root);
+typedef CyObj* (*CyOwnCopy)(CyObj*);                          /* o.__deepcopy__(...), or NULL when the class of `o` has none */
+CyObj* cy_deep_copy(CyObj* root, CyOwnCopy own);
 /* `parallel [f(x) for x in xs]`: the threads put their parcels into the list of the results, which the collector of the first thread may be looking through (gc.c, load_ptr) */
 #define CY_ALIAS __attribute__((may_alias))
 static inline void cy_put_parcel(void* place, CyParcel* p) { __atomic_store_n((void* CY_ALIAS*)place, (void*)p, __ATOMIC_RELAXED); }

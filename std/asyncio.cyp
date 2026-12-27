@@ -508,7 +508,9 @@ async def start_server(client_connected_cb, host: str? = None, port: int = 0) ->
     def accept():
         while s._open:
             try: c = s._l.accept()
-            except OSError: return
+            except OSError:
+                _fibers.sleep(0.01)                     # closed, or no more sockets: then some client will go
+                continue
             _serve(client_connected_cb, c)
     _fibers.start(accept, False)
     return s

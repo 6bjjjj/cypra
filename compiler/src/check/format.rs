@@ -28,16 +28,17 @@ impl Checker {
         let names = fx.names.clone();
         // the values in the order of the format, or a dict for %(name)s
         let mut args: Vec<Expr> = vec![];
-        let by_name = f.contains("%(");
+        let by_name = has_names(f);
+        let shown = !conversions(f).contains(['r', 'a']);
         if let (EK::Tuple(v), false) = (&b.kind, by_name) {
             for x in v {
-                args.push(self.once(fx, x, &mut pre)?);
+                args.push(self.once(fx, x, shown, &mut pre)?);
             }
         } else if let (EK::Dict(items), true) = (&b.kind, by_name) {
             // values of different types: there is no dict
             for (k, x) in items {
                 let EK::Str(_) = k.kind else { return err(k.span, "the names of a format are texts") };
-                args.push(mk_expr(EK::Tuple(vec![k.clone(), self.once(fx, x, &mut pre)?]), x.span));
+                args.push(mk_expr(EK::Tuple(vec![k.clone(), self.once(fx, x, shown, &mut pre)?]), x.span));
             }
         } else {
             let v = self.value(fx, b, None)?;
@@ -101,30 +102,27 @@ impl Checker {
             while let Some(c) = it.next_if(|c| "-+ 0#".contains(*c)) {
                 flags.push(c);
             }
+            let mut star = None; // the width that is an argument
             if it.next_if(|c| *c == '*').is_some() {
-                spec.push(FPart::Expr { e: next(&mut used)?, conv: 0, spec: vec![] });
+                star = Some(next(&mut used)?);
             }
             let mut digits = String::new();
             while let Some(c) = it.next_if(|c| c.is_ascii_digit()) {
                 digits.push(c);
             }
-            let wide = !digits.is_empty() || !spec.is_empty();
-            spec.push(FPart::Lit(digits));
-            let mut precise = false;
+            let wide = !digits.is_empty() || star.is_some();
+            let width = digits;
+            let mut precision = None;
             if it.next_if(|c| *c == '.').is_some() {
-                precise = true;
-                spec.push(FPart::Lit(".".into()));
                 if it.next_if(|c| *c == '*').is_some() {
-                    spec.push(FPart::Expr { e: next(&mut used)?, conv: 0, spec: vec![] });
+                    precision = Some(next(&mut used)?);
+                } else {
+                    let mut digits = String::new();
+                    while let Some(c) = it.next_if(|c| c.is_ascii_digit()) {
+                        digits.push(c);
+                    }
+                    precision = Some(mk_expr(EK::Int(digits.parse().unwrap_or(0)), sp));
                 }
-                let mut digits = String::new();
-                while let Some(c) = it.next_if(|c| c.is_ascii_digit()) {
-                    digits.push(c);
-                }
-                if digits.is_empty() && spec.len() == 2 {
-                    digits.push('0');
-                }
-                spec.push(FPart::Lit(digits));
             }
             while it.next_if(|c| "hlL".contains(*c)).is_some() {}
             let Some(kind) = it.next() else { return err(sp, "incomplete format") };
@@ -132,12 +130,33 @@ impl Checker {
                 Some(v) => v,
                 None => next(&mut used)?,
             };
-            let call = |f: &str, v: Expr| mk_expr(EK::Call(Box::new(name_expr(f, v.span)), vec![Arg { name: None, star: false, value: v }]), sp);
+            let calls = |f: &str, v: Vec<Expr>| mk_expr(EK::Call(Box::new(name_expr(f, sp)), v.into_iter().map(|value| Arg { name: None, star: false, value }).collect()), sp);
+            let call = |f: &str, v: Expr| calls(f, vec![v]);
+            let words = |s: &str| mk_expr(EK::Str(s.into()), sp);
+            if let (Some(p), 'd' | 'i' | 'u' | 'x' | 'X' | 'o') = (&precision, kind) {
+                // at least so many digits: no format specification can say that
+                let width = star.unwrap_or(mk_expr(EK::Int(width.parse().unwrap_or(0)), sp));
+                let e = calls("!_whole_format", vec![call("$fmtint", value), words(&flags), width, p.clone(), words(&kind.to_string())]);
+                if !text.is_empty() {
+                    parts.push(FPart::Lit(std::mem::take(&mut text)));
+                }
+                parts.push(FPart::Expr { e, conv: 0, spec: vec![] });
+                continue;
+            }
+            match precision {
+                Some(_) if kind == 'c' => {}
+                Some(Expr { kind: EK::Int(n), .. }) => spec.push(FPart::Lit(format!(".{n}"))),
+                Some(p) => {
+                    spec.push(FPart::Lit(".".into()));
+                    spec.push(FPart::Expr { e: call("!_star_digits", p), conv: 0, spec: vec![] });
+                }
+                None => {}
+            }
+            let precise = !spec.is_empty();
             if !text.is_empty() {
                 parts.push(FPart::Lit(std::mem::take(&mut text)));
             }
-            let left = flags.contains('-');
-            let head = |number: bool| {
+            let start = |number: bool, left: bool| {
                 let mut h = String::new();
                 if wide {
                     h.push_str(if left { "<" } else if number && flags.contains('0') { "" } else { ">" });
@@ -147,29 +166,37 @@ impl Checker {
                     h.push_str(if flags.contains('#') { "#" } else { "" });
                     h.push_str(if flags.contains('0') && !left && wide { "0" } else { "" });
                 }
-                FPart::Lit(h)
+                h
+            };
+            let left = flags.contains('-');
+            // the flags and the width; a negative one that is an argument means left
+            let head = |number: bool| match &star {
+                Some(n) => FPart::Expr { e: calls("!_star_width", vec![n.clone(), words(&start(number, true)), words(&start(number, left))]), conv: 0, spec: vec![] },
+                None => FPart::Lit(start(number, left) + &width),
             };
             let (e, spec) = match kind {
                 's' | 'r' | 'a' | 'c' => {
                     let f = match kind {
                         's' => "!str",
                         'c' => "$fmtchar",
+                        'a' => "!ascii",
                         _ => "!repr",
                     };
-                    let e = if kind == 's' && !wide && !precise { value } else { call(f, value) };
-                    (e, if wide || precise { [head(false)].into_iter().chain(spec).collect() } else { vec![] })
+                    if kind == 's' && !wide && !precise {
+                        parts.push(FPart::Expr { e: value, conv: b's', spec: vec![] }); // str(x), also when x has a __format__
+                        continue;
+                    }
+                    (call(f, value), if wide || precise { [head(false)].into_iter().chain(spec).collect() } else { vec![] })
                 }
                 'd' | 'i' | 'u' | 'x' | 'X' | 'o' => {
-                    if precise {
-                        return Err(Error::new(sp, format!("a precision does not work with %{kind}")).hint("use %05d for leading zeros"));
-                    }
                     let last = if matches!(kind, 'i' | 'u') { 'd' } else { kind };
                     (call("$fmtint", value), [head(true)].into_iter().chain(spec).chain([FPart::Lit(last.to_string())]).collect())
                 }
                 'f' | 'F' | 'e' | 'E' | 'g' | 'G' => (call("$fmtfloat", value), [head(true)].into_iter().chain(spec).chain([FPart::Lit(kind.to_string())]).collect()),
                 k => return err(sp, format!("unsupported format character '{k}'")),
             };
-            parts.push(FPart::Expr { e, conv: 0, spec });
+            let conv = if kind == 's' && spec.is_empty() { b's' } else { 0 }; // the text of the value, not its __format__
+            parts.push(FPart::Expr { e, conv, spec });
         }
         if !text.is_empty() {
             parts.push(FPart::Lit(text));
@@ -189,8 +216,8 @@ impl Checker {
         Ok(self.wrap_pre(pre, r))
     }
 
-    /// An expression that can be used several times: the value of `x` in a hidden variable.
-    fn once(&mut self, fx: &mut Fx, x: &Expr, pre: &mut Vec<TS>) -> Res<Expr> {
+    /// An expression that can be used several times: the value of `x` in a hidden variable. `shown`: only str() is applied to it.
+    pub fn once(&mut self, fx: &mut Fx, x: &Expr, shown: bool, pre: &mut Vec<TS>) -> Res<Expr> {
         if matches!(x.kind, EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bool(_) | EK::None) {
             return Ok(x.clone());
         }
@@ -209,7 +236,11 @@ impl Checker {
                 Err(e) => return Err(e),
             }
         }
-        let v = self.value(fx, x, None)?;
+        let text = if shown { self.logic_text(fx, x, "!str")? } else { None };
+        let v = match text {
+            Some(v) => v,
+            None => self.value(fx, x, None)?,
+        };
         let mut e = self.bind(fx, v, pre)?;
         e.span = x.span;
         Ok(e)
@@ -221,6 +252,7 @@ impl Checker {
         let names = fx.names.clone();
         let literal = if let TX::Str(s) = &recv.k { Some(s.clone()) } else { None };
         let fmt = if literal.is_some() { None } else { Some(self.bind(fx, recv, &mut pre)?) };
+        let shown = literal.as_ref().is_some_and(|f| !f.contains("!r") && !f.contains("!a"));
         let (mut pos, mut named, mut lists): (Vec<Expr>, Vec<(String, Expr)>, Vec<(usize, Expr)>) = (vec![], vec![], vec![]);
         for a in args {
             if a.name.as_deref() == Some("**") {
@@ -241,7 +273,7 @@ impl Checker {
                 }
                 continue;
             }
-            let v = self.once(fx, &a.value, &mut pre)?;
+            let v = self.once(fx, &a.value, shown, &mut pre)?;
             match &a.name {
                 Some(n) => named.push((n.clone(), v)),
                 None => pos.push(v),
@@ -497,6 +529,25 @@ fn pieces(it: &mut std::iter::Peekable<std::str::Chars>, auto: &mut usize, depth
     Ok(out)
 }
 
+/// Does a format take values by name, as in `%(name)s`? In "%d%%(of all)" the parenthesis is text.
+fn has_names(f: &str) -> bool {
+    let mut it = f.chars();
+    while let Some(c) = it.next() {
+        if c == '%' && it.next() == Some('(') {
+            return true;
+        }
+    }
+    false
+}
+
+/// The letters behind the percent signs
+fn conversions(f: &str) -> String {
+    f.split('%').skip(1).filter_map(|p| {
+        let p = if p.starts_with('(') { p.split_once(')')?.1 } else { p };
+        p.trim_start_matches(|c: char| "-+ #.*hlL".contains(c) || c.is_ascii_digit()).chars().next()
+    }).collect()
+}
+
 fn fill(pieces: Vec<Piece>, pos: &[Expr], named: &[(String, Expr)], sp: Span) -> Res<Vec<FPart>> {
     let mut out = vec![];
     for p in pieces {
@@ -525,8 +576,7 @@ fn fill(pieces: Vec<Piece>, pos: &[Expr], named: &[(String, Expr)], sp: Span) ->
                 },
             };
         }
-        let conv = if h.conv == b'a' { b'r' } else { h.conv };
-        out.push(FPart::Expr { e, conv, spec: fill(h.spec, pos, named, sp)? });
+        out.push(FPart::Expr { e, conv: h.conv, spec: fill(h.spec, pos, named, sp)? });
     }
     Ok(out)
 }

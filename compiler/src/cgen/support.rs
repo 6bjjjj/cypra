@@ -231,6 +231,59 @@ impl Gen<'_> {
     fn dunder(&self, t: Ty, m: &'static str) -> Option<InstId> {
         self.c.dunders.get(&(self.c.t.sh(t), m)).copied()
     }
+    /// The body of a helper: what special method `i` gives for `a` and perhaps `b`, inside of `form`. A method that always raises gives nothing.
+    fn ask(&mut self, i: InstId, a: &str, b: Option<&str>, form: &str) -> String {
+        let (f, me) = (self.func(i), self.self_arg(i, a));
+        let arg = match b {
+            Some(b) => {
+                let pt = self.c.insts[i as usize].params[0];
+                if self.is_ptr(pt) { format!(", ({}){b}", self.cty(pt)) } else { format!(", {b}") }
+            }
+            None => String::new(),
+        };
+        if self.c.insts[i as usize].raises { format!("{f}({me}{arg}); __builtin_unreachable();") } else { format!("return {};", form.replace('@', &format!("{f}({me}{arg})"))) }
+    }
+    /// The classes `y` below each class `x` of the type `t` whose objects are asked before those of `x` when both meet in the operator with the method `m`
+    /// of the right side: with a comparison those that have it, with other operators those that have their own version of it.
+    pub fn below_fn(&mut self, t: Ty, m: &str) -> String {
+        let t = self.c.t.sh(t);
+        let n = format!("below{}{}", t.0, m.trim_matches('_'));
+        if !self.below_done.insert(n.clone()) {
+            return n;
+        }
+        let all: Vec<Ty> = (0..self.c.class_insts.len()).map(|i| self.c.class_insts[i].ty).filter(|u| self.c.t.open_var(*u).is_none() && self.class_kind(*u) == Some(ClassKind::Class)).collect();
+        let family: Vec<Ty> = all.into_iter().filter(|u| self.c.is_below(*u, t).unwrap_or(false)).collect();
+        let version = |g: &mut Self, u: Ty| -> Option<usize> {
+            let names: &[&str] = if m == "__ne__" { &["__ne__", "__eq__"] } else { std::slice::from_ref(&m) };
+            names.iter().find_map(|n| g.c.find_method(u, n).ok().flatten()).map(|m| crate::check::def_key(&m.def))
+        };
+        let compares = matches!(m, "__eq__" | "__ne__" | "__lt__" | "__le__" | "__gt__" | "__ge__");
+        let (mut cases, mut seen) = (String::new(), HashSet::new());
+        for x in &family {
+            let (tid, own) = (self.tid(*x), version(self, *x));
+            if !seen.insert(tid) {
+                continue;
+            }
+            let mut ids = vec![];
+            for y in &family {
+                if x != y && self.c.is_below(*y, *x).unwrap_or(false) {
+                    let v = version(self, *y);
+                    if v.is_some() && (compares || v != own) {
+                        ids.push(self.tid(*y));
+                    }
+                }
+            }
+            ids.sort();
+            ids.dedup();
+            if !ids.is_empty() {
+                let test: Vec<String> = ids.iter().map(|i| format!("b == {i}")).collect();
+                writeln!(cases, "    case {tid}: return {};", test.join(" || ")).unwrap();
+            }
+        }
+        writeln!(self.protos, "static inline bool {n}(u32 b, u32 a);").unwrap();
+        writeln!(self.helpers, "static inline bool {n}(u32 b, u32 a) {{\n  if (a == b) return false;\n  switch (a) {{\n{cases}    default: return false;\n  }}\n}}").unwrap();
+        n
+    }
 
     pub fn eq_text(&mut self, t: Ty, a: &str, b: &str) -> String {
         match self.k(t) {
@@ -247,6 +300,24 @@ impl Gen<'_> {
         }
     }
 
+    /// The C function that calls the __deepcopy__ of an object, if its class has one
+    pub fn own_copy(&mut self) -> &'static str {
+        if self.helper_done.insert((13, STR)) {
+            writeln!(self.protos, "static CyObj* own_copy(CyObj* o);").unwrap();
+            let mut all: Vec<(Ty, InstId)> = self.c.dunders.iter().filter(|((t, n), _)| *n == "__deepcopy__" && self.is_ptr(*t)).map(|((t, _), i)| (*t, *i)).collect();
+            all.sort();
+            let mut b = String::new();
+            for (t, i) in all {
+                let (f, me, tid) = (self.func(i), self.self_arg(i, "o"), self.tid(t));
+                let memo = self.c.insts[i as usize].params[0];
+                let empty = exprs::te(TX::Str(String::new()), STR, Span::default());
+                let memo = self.ex(&exprs::te(TX::Dict(vec![(empty.clone(), empty)]), memo, Span::default()));
+                write!(b, "if (o->tid == {tid}) return (CyObj*){f}({me}, {memo}); ").unwrap();
+            }
+            writeln!(self.helpers, "static CyObj* own_copy(CyObj* o) {{ {b}return 0; }}").unwrap();
+        }
+        "own_copy"
+    }
     /// `a is b`: the same object. A struct has no identity of its own: the same parts, objects in it by identity.
     pub fn same_text(&mut self, t: Ty, a: &str, b: &str) -> String {
         if self.is_ptr(t) {
@@ -308,7 +379,14 @@ impl Gen<'_> {
             TyK::Opt(x) => {
                 let e = self.eq_text(x, &self.inner(t, "a"), &self.inner(t, "b"));
                 let (p, q) = (self.there(t, "a"), self.there(t, "b"));
-                format!("if (!{p} || !{q}) return {p} == {q}; return {e};")
+                match self.dunder(x, "$none") {
+                    // None == x asks x
+                    Some(i) => {
+                        let (x, y) = (self.inner(t, "a"), self.inner(t, "b"));
+                        format!("if (!{p} && !{q}) return true; if (!{q}) {{ {} }} if (!{p}) {{ {} }} return {e};", self.ask(i, &x, None, "@"), self.ask(i, &y, None, "@"))
+                    }
+                    None => format!("if (!{p} || !{q}) return {p} == {q}; return {e};"),
+                }
             }
             TyK::Tuple(v) => {
                 let e: Vec<String> = v.iter().enumerate().map(|(i, x)| self.eq_text(*x, &format!("a.f{i}"), &format!("b.f{i}"))).collect();
@@ -325,12 +403,7 @@ impl Gen<'_> {
             }
             TyK::Adt(..) => {
                 if let Some(i) = self.dunder(t, "__eq__") {
-                    let f = self.func(i);
-                    let me = self.self_arg(i, "a");
-                    let pt = self.c.insts[i as usize].params[0];
-                    let pc = self.cty(pt);
-                    let arg = if self.is_ptr(t) { format!("({pc})b") } else { "b".into() };
-                    format!("return {f}({me}, {arg});")
+                    self.ask(i, "a", Some("b"), "@")
                 } else {
                     let ci = self.c.class_inst(t).expect("checked class");
                     if self.class_kind(t) == Some(ClassKind::Struct) {
@@ -409,24 +482,53 @@ impl Gen<'_> {
                 if v.is_empty() { "return false;".into() } else { s }
             }
             TyK::List(x) => {
-                let (l, r) = (self.less_text(x, "a->data[i]", "b->data[i]"), self.less_text(x, "b->data[i]", "a->data[i]"));
-                format!("for (i64 i = 0; i < CY_LEN(a) && i < CY_LEN(b); i++) {{ if ({l}) return true; if ({r}) return false; }} return CY_LEN(a) < CY_LEN(b);")
+                let (c, e, l) = (self.cty(x), self.eq_text(x, "x", "y"), self.less_text(x, "x", "y"));
+                format!("for (i64 i = 0; i < CY_LEN(a) && i < CY_LEN(b); i++) {{ {c} x = a->data[i]; {c} y = b->data[i]; if (!{e}) return {l}; }} return CY_LEN(a) < CY_LEN(b);")
             }
             TyK::Adt(..) => match self.dunder(t, "__lt__") {
-                Some(i) => {
-                    let f = self.func(i);
-                    let me = self.self_arg(i, "a");
-                    let pt = self.c.insts[i as usize].params[0];
-                    let pc = self.cty(pt);
-                    let arg = if self.is_ptr(t) { format!("({pc})b") } else { "b".into() };
-                    format!("return {f}({me}, {arg});")
-                }
+                Some(i) => self.ask(i, "a", Some("b"), "@"),
                 None => self.no_order(t),
             },
             _ => self.no_order(t),
         };
         writeln!(self.helpers, "static bool {n}({ct} a, {ct} b) {{ {body} }}").unwrap();
         n
+    }
+    /// `a <= b`: the first parts that are not equal decide. That is `not b < a`, except for floats: nan is neither.
+    pub fn most_text(&mut self, t: Ty, a: &str, b: &str) -> String {
+        if self.c.t.is_float(t) {
+            return format!("({a} <= {b})");
+        }
+        if !self.has_floats(t) {
+            return format!("(!{})", self.less_text(t, b, a));
+        }
+        let t = self.c.t.sh(t);
+        let n = format!("most{}", t.0);
+        if self.helper_done.insert((12, t)) {
+            let ct = self.cty(t);
+            writeln!(self.protos, "static bool {n}({ct} a, {ct} b);").unwrap();
+            let body = match self.k(t) {
+                TyK::List(x) => {
+                    let (c, e, l) = (self.cty(x), self.eq_text(x, "x", "y"), self.most_text(x, "x", "y"));
+                    format!("for (i64 i = 0; i < CY_LEN(a) && i < CY_LEN(b); i++) {{ {c} x = a->data[i]; {c} y = b->data[i]; if (!{e}) return {l}; }} return CY_LEN(a) <= CY_LEN(b);")
+                }
+                TyK::Tuple(v) => v.iter().enumerate().map(|(i, x)| {
+                    let (p, q) = (format!("a.f{i}"), format!("b.f{i}"));
+                    format!("if (!{}) return {}; ", self.eq_text(*x, &p, &q), self.most_text(*x, &p, &q))
+                }).collect::<String>() + "return true;",
+                _ => unreachable!("a tuple or a list"),
+            };
+            writeln!(self.helpers, "static bool {n}({ct} a, {ct} b) {{ {body} }}").unwrap();
+        }
+        format!("{n}({a}, {b})")
+    }
+    /// A tuple or a list with floats in it
+    fn has_floats(&self, t: Ty) -> bool {
+        match self.k(t) {
+            TyK::List(x) => self.c.t.is_float(x) || self.has_floats(x),
+            TyK::Tuple(v) => v.iter().any(|x| self.c.t.is_float(*x) || self.has_floats(*x)),
+            _ => false,
+        }
     }
     fn no_order(&self, t: Ty) -> String {
         format!("(void)a; (void)b; cy_raise(CY_E_TYPE, 0, \"%s values have no order, and the parts before them are equal\", {});", c_str(&self.c.t.show(t)))
@@ -473,9 +575,7 @@ impl Gen<'_> {
             TyK::Tuple(v) => fold(self, v.into_iter().enumerate().map(|(i, x)| (x, format!("v.f{i}"))).collect()),
             TyK::Adt(..) => {
                 if let Some(i) = self.dunder(t, "__hash__") {
-                    let f = self.func(i);
-                    let me = self.self_arg(i, "v");
-                    format!("return cy_hash_i64({f}({me}));")
+                    self.ask(i, "v", None, "cy_hash_i64(@)")
                 } else {
                     let ci = self.c.class_inst(t).expect("checked class");
                     match self.class_kind(t) {

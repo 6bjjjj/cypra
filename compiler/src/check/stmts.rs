@@ -139,14 +139,7 @@ impl Checker {
             fx.flow.narrow.insert(p.clone(), *t);
         }
         // what a round deletes may have no value in the next one, nor behind the loop
-        let mut gone = vec![];
-        syntax::deletes(body, &mut |n| gone.push(n.to_string()));
-        for n in gone {
-            let var = match (fx.names.get(&n), self.modules[fx.module].names.get(&n)) {
-                (Some(&l), _) => Var::L(l),
-                (None, Some(Sym::Global(g))) => Var::G(*g),
-                _ => continue,
-            };
+        for var in self.deleted_in(fx, body) {
             if fx.flow.assigned.remove(&var) {
                 fx.in_loops.insert(var);
             }
@@ -177,6 +170,10 @@ impl Checker {
         let mut push = |k: SX| out.push(TS { k, sp });
         match &s.kind {
             SK::Pass => {}
+            // what stands above it in a generator of the library runs when the generator is made; see `begins` in cgen/mod.rs
+            SK::Expr(Expr { kind: EK::Call(f, a), .. }) if a.is_empty() && fx.yields.is_some() && self.modules[fx.module].is_std && matches!(&f.kind, EK::Name(n) if n == "__begin") => {
+                push(SX::Yield(te(TX::Op("generator.begin", vec![]), fx.yields.unwrap(), sp)));
+            }
             SK::Expr(e) => {
                 if let EK::Str(_) = e.kind {
                     return Ok(()); // docstring
@@ -260,8 +257,10 @@ impl Checker {
                 out.extend(ss);
             }
             SK::If(c, a, b) => {
-                let (c, f) = self.cond(fx, c)?;
+                let (test, f) = self.cond(fx, c)?;
+                let (pre, c) = super::exprs::decided(c, test);
                 if let TX::Bool(k) = c.k {
+                    out.extend(pre);
                     // decided at compile time: only the live branch is checked and generated
                     if k {
                         self.apply(fx, &f.yes, &f.yes_vars);
@@ -452,7 +451,7 @@ impl Checker {
                 push(SX::Yield(v));
             }
             SK::YieldFrom(e) => {
-                let n = self.fresh("y");
+                let n = self.fresh(closing::FROM);
                 let body = vec![Stmt { kind: SK::Yield(Some(name_expr(&n, sp))), span: sp }];
                 let ss = self.for_loop(fx, &name_expr(&n, sp), e, &body, &[], sp)?;
                 out.extend(ss);
@@ -856,7 +855,7 @@ impl Checker {
                         // a, b = [0.0] * 8, [0.0] * 8: nothing on the right uses these variables, so each value goes straight into its own
                         // (inside of a try a handler could see that the first one is set when a later one raises)
                         let apart = (fx.try_depth == 0 || vs[1..].iter().all(cannot_raise)) && ts.iter().all(|t| match &t.kind {
-                            EK::Name(n) => !self.is_global_scope(fx, n) && fx.names.get(n).is_none_or(|l| fx.is_private(*l)) && !vs.iter().any(|v| syntax::uses_name(v, n)),
+                            EK::Name(n) => !self.is_global_scope(fx, n) && fx.names.get(n).is_none_or(|l| fx.is_private(*l)) && !vs.iter().any(|v| syntax::uses_name(v, n) || syntax::sets_name(v, n)),
                             _ => false,
                         });
                         if apart {
@@ -1027,12 +1026,8 @@ impl Checker {
             // xs[:k] = ys[k:]: the part of ys needs no list of its own, see set_part in list.h
             let part = |e: &TE| matches!(&e.k, TX::Slice(b, p) if plain(b) && p.iter().flatten().all(|x| plain(x)));
             let direct = matches!(self.t.k(ty), TyK::List(_)) && parts[2].is_none() && part(&v) && plain(&b) && parts.iter().flatten().all(|x| plain(x));
-            let v = if direct || plain(&v) { v } else {
-                let l = self.temp(fx, v.ty, sp);
-                let t = self.local(fx, l, sp);
-                pre.push(TS { k: SX::Set(t.clone(), v), sp });
-                t
-            };
+            let place: Vec<&TE> = std::iter::once(&*b).chain(parts.iter().flatten().map(|p| &**p)).collect();
+            let v = if direct || !self.comes_first(fx, &v, &place) { v } else { self.before(fx, v, &mut pre)? };
             let mut a = vec![*b];
             let mut has = 0;
             for (i, p) in parts.into_iter().enumerate() {
@@ -1111,7 +1106,7 @@ impl Checker {
     /// The value of an assignment is evaluated before the object and the index that it is stored in. Must it be kept in a variable for that, when a method
     /// stores it, whose arguments are evaluated in their order?
     pub fn comes_first(&self, fx: &Fx, v: &TE, place: &[&TE]) -> bool {
-        !self.settled(fx, v) && !place.iter().all(|p| self.settled(fx, p)) && !(plain(v) && place.iter().all(|p| sure(p)))
+        !self.settled(fx, v) && !place.iter().all(|p| self.settled(fx, p)) && !(plain(v) && place.iter().all(|p| sure(p) || sure(v) && plain(p)))
     }
     pub fn before(&mut self, fx: &mut Fx, v: TE, pre: &mut Vec<TS>) -> Res<TE> {
         let sp = v.sp;
@@ -1133,20 +1128,45 @@ impl Checker {
     /// `b` of a target `b.n` that is a property with a setter
     fn has_setter(&mut self, fx: &mut Fx, target: &Expr) -> Res<Option<TE>> {
         let EK::Attr(b, n) = &target.kind else { return Ok(None) };
-        if !self.setters.contains(n) || self.module_of(fx, b).is_some() || self.class_of(fx, b).is_some() {
+        if !(self.setters.contains(n) || self.is_property(n)) || self.module_of(fx, b).is_some() || self.class_of(fx, b).is_some() || fx.init_of.is_some() && self.path(fx, b).as_deref() == Some("L0") && !self.setters.contains(n) {
             return Ok(None);
         }
         let bv = self.value(fx, b, None)?;
-        Ok(if self.adt(bv.ty).is_some() && self.find_method(bv.ty, &format!("{n}.setter"))?.is_some() { Some(bv) } else { None })
+        Ok(if self.adt(bv.ty).is_some() && self.setter_of(fx, bv.ty, n)?.is_some() { Some(bv) } else { None })
+    }
+    fn is_property(&mut self, n: &str) -> bool {
+        if self.properties.is_none() {
+            let all = self.classes.iter().flat_map(|c| &c.def.methods).filter(|m| m.has_decorator("property")).map(|m| m.name.clone()).collect();
+            self.properties = Some(Rc::new(all));
+        }
+        self.properties.as_ref().is_some_and(|p| p.contains(n))
+    }
+    /// The method that stores attribute `n`: the setter of a property, or that of the class of the object where a subclass has a property and this class a field
+    fn setter_of(&mut self, fx: &Fx, ty: Ty, n: &str) -> Res<Option<String>> {
+        let name = format!("{n}.setter");
+        if self.find_method(ty, &name)?.is_some() {
+            return Ok(Some(name));
+        }
+        let ci = self.class_inst(ty)?;
+        let field = self.class_insts[ci].fields.iter().any(|f| f.name == n);
+        Ok((field && self.property_below(ty, n) && !self.exact(fx)).then(|| format!("$set {n}")))
     }
     /// `x.p = v` for a property with a setter.
     fn setter(&mut self, fx: &mut Fx, target: &Expr, v: impl FnOnce(&mut Checker, &mut Fx, Option<Ty>) -> Res<TE>, sp: Span) -> Res<Option<Vec<TS>>> {
         let (Some(bv), EK::Attr(_, n)) = (self.has_setter(fx, target)?, &target.kind) else { return Ok(None) };
-        let name = format!("{n}.setter");
+        let name = self.setter_of(fx, bv.ty, n)?.expect("asked before");
         let want = self.wanted(bv.ty, &name, 1)?;
         let (v, mut pre) = (v(self, fx, want)?, vec![]);
         let v = if self.comes_first(fx, &v, &[&bv]) { self.before(fx, v, &mut pre)? } else { v };
-        let r = self.method_call_te(fx, bv, &name, vec![v], sp)?;
+        if let (true, Some(ty), TX::Local(0)) = (name.starts_with('$'), fx.init_of, &bv.k) {
+            // the constructor has set it, though objects of the subclass have it nowhere
+            let ci = self.class_inst(ty)?;
+            if let Some(i) = self.class_insts[ci].fields.iter().position(|f| f.name == *n) {
+                self.mark_late(ci, i, sp)?;
+                fx.flow.assigned.insert(Var::F(i as u32));
+            }
+        }
+        let r = if name.starts_with('$') { self.send(fx, bv, &name, vec![v], sp)? } else { self.method_call_te(fx, bv, &name, vec![v], sp)? };
         pre.push(TS { k: SX::Expr(r), sp });
         Ok(Some(pre))
     }
@@ -1231,6 +1251,11 @@ impl Checker {
                 }
                 if self.kind_of(bv.ty) == Some(ClassKind::Enum) {
                     return err(sp, "enum values are immutable");
+                }
+                // a field is stored where it is, also when a class attribute or __getattr__ stands in for a missing one
+                if let (Some((ci, i)), None) = (self.field_place(&bv, n)?, self.property_first(bv.ty, n)?) {
+                    let ty = self.class_insts[ci].fields[i].ty;
+                    return Ok(te(TX::Field(bx(bv), i as u32, false), ty, sp));
                 }
                 let r = self.member(fx, bv, n, sp)?;
                 if !matches!(r.k, TX::Field(..) | TX::Op("py.attr", _)) {
@@ -1567,7 +1592,8 @@ impl Checker {
     /// a copy, and what is stored into it would be lost.
     pub fn stable(&mut self, fx: &mut Fx, p: TE, pre: &mut Vec<TS>) -> TE {
         let (ty, sp) = (p.ty, p.sp);
-        let private: Vec<bool> = fx.locals.iter().map(|l| matches!(l.store, Store::Plain | Store::Env(_))).collect();
+        // (xs[i] += (i := 2) stores where i pointed before)
+        let private: Vec<bool> = fx.locals.iter().map(|l| matches!(l.store, Store::Plain | Store::Env(_)) && !fx.walrus.contains(&l.name)).collect();
         let simple = |e: &TE| match e.k {
             TX::Local(l) => private.get(l as usize).copied().unwrap_or(true),
             TX::Int(_) | TX::Str(_) | TX::SelfItem => true,
@@ -1625,6 +1651,9 @@ impl Checker {
     /// containers change in place, as in Python.
     fn updated(&mut self, fx: &mut Fx, op: BinOp, old: TE, r: TE, sp: Span) -> Res<TE> {
         let own = format!("__i{}__", op.dunder());
+        if self.only_below(old.ty, &own) {
+            return self.send(fx, old, &format!("$place {own}"), vec![r], sp);
+        }
         if self.adt(old.ty).is_some() && self.find_method(old.ty, &own)?.is_some() {
             return self.method_call_te(fx, old, &own, vec![r], sp);
         }
@@ -1719,7 +1748,8 @@ impl Checker {
             let cur = self.member(fx, bv.clone(), n, sp)?;
             let r = self.value(fx, v, None)?;
             let new = self.updated(fx, op, cur, r, sp)?;
-            let r = self.method_call_te(fx, bv, &format!("{n}.setter"), vec![new], sp)?;
+            let name = self.setter_of(fx, bv.ty, n)?.expect("asked before");
+            let r = if name.starts_with('$') { self.send(fx, bv, &name, vec![new], sp)? } else { self.method_call_te(fx, bv, &name, vec![new], sp)? };
             pre.push(TS { k: SX::Expr(r), sp });
             return Ok(pre);
         }
@@ -1727,13 +1757,15 @@ impl Checker {
         let cur = self.value(fx, target, None)?;
         if self.adt(cur.ty).is_some() {
             let m = format!("__i{}__", op.dunder());
-            if self.find_method(cur.ty, &m)?.is_some() {
+            // only a subclass has it: the class of the object decides whether it changes in place
+            let below = self.only_below(cur.ty, &m);
+            if below || self.find_method(cur.ty, &m)?.is_some() {
                 let r = self.value(fx, v, None)?;
                 let mut pre = vec![];
                 let place = self.place(fx, target)?;
                 let place = self.stable(fx, place, &mut pre);
                 let cur = if plain(&cur) || place.ty != cur.ty { cur } else { place.clone() }; // what the place contains is evaluated once
-                let res = self.method_call_te(fx, cur, &m, vec![r], sp)?;
+                let res = if below { self.send(fx, cur, &format!("$place {m}"), vec![r], sp)? } else { self.method_call_te(fx, cur, &m, vec![r], sp)? };
                 if let EK::Name(n) = &target.kind {
                     return self.assign_name(fx, n, None, res, sp);
                 }
@@ -1754,6 +1786,16 @@ impl Checker {
             };
             let res = self.py_binary(fx, op, true, cur, r, sp)?;
             return self.assign_name(fx, n, None, res, sp);
+        }
+        // xs *= n changes the list itself, which its other names see
+        if let (TyK::List(_), BinOp::Mul) = (self.t.k(cur.ty), op) {
+            let mut pre = vec![];
+            let xs = self.bind(fx, cur, &mut pre)?;
+            let n = self.value(fx, v, Some(INT))?;
+            let n = self.bind(fx, n, &mut pre)?;
+            let done = self.template(fx, "if n <= 0:\n    xs.clear()\nelse:\n    xs.extend(xs * (n - 1))\nlen(xs)", &[("xs", xs), ("n", n)], None, sp)?;
+            pre.push(TS { k: SX::Expr(done), sp });
+            return Ok(pre);
         }
         // in-place updates of containers keep identity, like Python
         let name = match (self.t.k(cur.ty), op) {
@@ -1801,7 +1843,8 @@ impl Checker {
         let r = self.value(fx, v, if self.t.is_num(place.ty) { None } else { Some(place.ty) })?;
         // Sub-expressions of the place run once, and before the operand.
         let place = if plain(&place) && plain(&r) { place } else { self.stable(fx, place, &mut pre) };
-        let res = self.binary(fx, op, if matches!(self.t.k(place.ty), TyK::Opt(_)) || matches!(place.k, TX::Global { .. }) { cur } else { place.clone() }, r, sp)?;
+        // (a class attribute may stand in for a field that the object lacks)
+        let res = self.binary(fx, op, if matches!(self.t.k(place.ty), TyK::Opt(_)) || matches!(place.k, TX::Global { .. }) || matches!(cur.k, TX::Cond(..) | TX::Block(..)) { cur } else { place.clone() }, r, sp)?;
         if let TX::Bin(o, l, r) = &res.k {
             if self.t.sh(res.ty) == self.t.sh(place.ty) && matches!(l.k, TX::Field(..) | TX::Index(..)) && !matches!(self.t.k(place.ty), TyK::List(_)) {
                 self.need(Need::Eq, place.ty, sp);
@@ -2275,15 +2318,6 @@ impl Checker {
         }
         let mut srcs = vec![];
         let shape = self.sources(fx, iter, &mut srcs)?;
-        // a generator with 'finally' blocks that nobody else can use is closed when the loop is left early
-        let close = match &srcs[..] {
-            [LoopSrc { kind: Src::Iter, e, .. }] if self.needs_close(&e[0]) => {
-                let l = self.temp(fx, e[0].ty, sp);
-                let v = std::mem::replace(&mut srcs[0].e[0], self.local(fx, l, sp));
-                Some((l, v))
-            }
-            _ => None,
-        };
         let mut keep = self.loop_start(fx, body, sp);
         self.kill_changed(fx, &[Stmt { kind: SK::Assign(vec![target.clone()], mk_expr(EK::None, sp)), span: sp }]);
         keep.retain(|k| fx.flow.narrow.contains_key(&k.0));
@@ -2319,33 +2353,7 @@ impl Checker {
         for x in l.breaks {
             fx.flow = self.merge_flow(std::mem::take(&mut fx.flow), x);
         }
-        let all = TS { k: SX::For(srcs, pre, e), sp };
-        if let Some((l, v)) = close {
-            self.throws_into = true;
-            let me = self.local(fx, l, sp);
-            let Some(Sym::Func(f)) = self.modules[self.prelude].names.get("_iter_close").cloned() else { panic!("prelude lacks _iter_close") };
-            let end = self.call_def(fx, &f, self.prelude, None, calls::te_args(vec![me.clone()]), None, sp)?;
-            let guard = SX::Try { body: vec![all], handlers: vec![], orelse: vec![], finally: vec![TS { k: SX::Expr(end), sp }] };
-            return Ok(vec![TS { k: SX::Set(me, v), sp }, TS { k: guard, sp }]);
-        }
-        Ok(vec![all])
-    }
-
-    /// Is this the call of a generator that has something to do when it is left before its end?
-    fn needs_close(&self, e: &TE) -> bool {
-        let (TX::Call(i, _) | TX::CallItem(i, ..)) = &e.k else { return false };
-        let x = &self.insts[*i as usize];
-        x.is_gen && x.done && {
-            let mut hit = false;
-            crate::cgen::walk::deep(&x.body.stmts, &mut |_| {}, &mut |s| {
-                if let SX::Try { body, finally, .. } = &s.k {
-                    if !finally.is_empty() {
-                        crate::cgen::walk::deep(body, &mut |_| {}, &mut |s| hit |= matches!(s.k, SX::Yield(_)));
-                    }
-                }
-            });
-            hit
-        }
+        Ok(vec![TS { k: SX::For(srcs, pre, e), sp }])
     }
 
     fn parallel_for(&mut self, fx: &mut Fx, target: &Expr, iter: &Expr, body: &[Stmt], orelse: &[Stmt], sp: Span) -> Res<Vec<TS>> {
@@ -2591,7 +2599,8 @@ impl Checker {
         let mut b = self.block(fx, body)?;
         let mut after_body = std::mem::replace(&mut fx.flow, before.clone());
         self.kill_changed(fx, body);
-        let entry = fx.flow.clone();
+        let mut entry = std::mem::take(&mut fx.flow);
+        self.perhaps_deleted(fx, body, &mut entry);
         let o = if orelse.is_empty() {
             vec![]
         } else {
@@ -2604,7 +2613,7 @@ impl Checker {
         let full = after_body.clone();
         let mut result = after_body;
         let (base, all) = (self.exception_type(), self.base_exception());
-        let mut hs = vec![];
+        let (mut hs, mut named) = (vec![], vec![]);
         let was = std::mem::replace(&mut fx.in_except, true);
         for h in handlers {
             fx.flow = entry.clone();
@@ -2618,6 +2627,11 @@ impl Checker {
                 types.push(ty);
             }
             let saved = h.name.as_ref().map(|n| (n.clone(), fx.names.get(n).copied()));
+            let mut hb: Vec<TS> = vec![];
+            if let Some((v, end)) = h.name.as_ref().and_then(|n| self.end_name(fx, n, h.span)) {
+                named.push(v);
+                hb.push(end);
+            }
             let var = match &h.name {
                 Some(n) => {
                     let mut ty = base;
@@ -2635,7 +2649,6 @@ impl Checker {
                 }
                 None => None,
             };
-            let mut hb = vec![];
             let mut hidden = None;
             if h.py {
                 // the name stands for the Python object
@@ -2667,6 +2680,11 @@ impl Checker {
         }
         let mut f = vec![];
         if !finally.is_empty() {
+            for h in handlers {
+                self.perhaps_deleted(fx, &h.body, &mut entry);
+            }
+            self.perhaps_deleted(fx, orelse, &mut entry);
+            entry.assigned.retain(|v| !named.contains(v));
             fx.flow = entry;
             for h in handlers {
                 self.kill_changed(fx, &h.body);
@@ -2696,6 +2714,46 @@ impl Checker {
         fx.flow = result;
         fx.try_depth -= 1;
         Ok(SX::Try { body: b, handlers: hs, orelse: o, finally: f })
+    }
+
+    /// `except E as e:` takes the name for itself and deletes it at the end: what an older variable `e` held is gone as soon as the handler begins.
+    fn end_name(&mut self, fx: &mut Fx, n: &str, sp: Span) -> Option<(Var, TS)> {
+        let (var, k, ty, path) = match fx.names.get(n) {
+            _ if n.starts_with('$') => return None,
+            Some(&l) => {
+                let x = &fx.locals[l as usize];
+                if matches!(x.store, Store::EnvCell(_) | Store::Env(_)) || fx.par.as_ref().is_some_and(|p| l <= p.base) {
+                    return None;
+                }
+                (Var::L(l), TX::Local(l), x.ty, format!("L{l}"))
+            }
+            None => match self.modules[fx.module].names.get(n) {
+                Some(Sym::Global(g)) if self.is_global_scope(fx, n) => (Var::G(*g), TX::Global { id: *g, checked: false }, self.globals[*g as usize].ty, format!("G{g}")),
+                _ => return None,
+            },
+        };
+        fx.flow.narrow.retain(|p, _| *p != path && !p.starts_with(&format!("{path}.")));
+        fx.flow.assigned.remove(&var);
+        fx.ended.insert(var);
+        Some((var, TS { k: SX::Expr(te(TX::Op("name.del", vec![te(k, ty, sp)]), UNIT, sp)), sp }))
+    }
+    /// Variables that these statements delete somewhere
+    fn deleted_in(&self, fx: &Fx, body: &[Stmt]) -> Vec<Var> {
+        let mut gone = vec![];
+        syntax::deletes(body, &mut |n| gone.extend(match (fx.names.get(n), self.modules[fx.module].names.get(n)) {
+            (Some(&l), _) => Some(Var::L(l)),
+            (None, Some(Sym::Global(g))) => Some(Var::G(*g)),
+            _ => None,
+        }));
+        gone
+    }
+    /// For whoever comes after an exception in these statements: the variables that they delete may have no value then.
+    fn perhaps_deleted(&self, fx: &mut Fx, body: &[Stmt], flow: &mut Flow) {
+        for var in self.deleted_in(fx, body) {
+            if flow.assigned.remove(&var) {
+                fx.ended.insert(var);
+            }
+        }
     }
 
     /// `except requests.HTTPError as e:` where the class is a Python object:
@@ -3465,7 +3523,7 @@ impl Checker {
                 if self.adt(v.ty).is_none() || !(self.is_sub(ty, v.ty)? || self.is_sub(v.ty, ty)?) {
                     return err(sp, format!("a value of type {} is never a {}", self.t.show(v.ty), d.name));
                 }
-                let mut acc = self.is_instance(v.clone(), ty, sp)?;
+                let mut acc = self.is_instance(fx.module, v.clone(), ty, sp)?;
                 let ci = self.class_inst(ty)?;
                 let fields = self.class_insts[ci].fields.clone();
                 let me = if self.t.sh(v.ty) == self.t.sh(ty) { v.clone() } else { te(TX::Cast(bx(v.clone()), false), ty, sp) };

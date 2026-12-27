@@ -153,6 +153,18 @@ pub fn declarations(text: &str) -> Vec<&str> {
     out
 }
 
+/// The text with other words in the place of some identifiers. Texts and comments stay: what stands there belongs to the program.
+pub fn replaced<'a>(text: &str, new: impl Fn(&str) -> Option<&'a str>) -> String {
+    let (mut out, mut from) = (String::with_capacity(text.len()), 0);
+    for (a, b) in words(text) {
+        if let Some(w) = new(&text[a as usize..b as usize]) {
+            out += &text[from..a as usize];
+            out += w;
+            from = b as usize;
+        }
+    }
+    out + &text[from..]
+}
 /// Places of all identifiers outside of texts and comments.
 pub fn words(text: &str) -> Vec<(u32, u32)> {
     let b = text.as_bytes();
@@ -371,7 +383,7 @@ impl Names<'_> {
                 let k: u32 = rest.strip_prefix('_')?.parse().ok()?;
                 return Some((kind.into(), format!("{} {}", self.ty(Ty(n)), self.ty(Ty(k))), String::new()));
             }
-            "sr" | "ss" | "eq" | "less" | "hs" | "same" | "topy" | "ofpy" | "py" | "L" | "D" | "Z" | "T" | "O" | "I" | "C" | "B" | "UC" => self.ty(Ty(n)).to_string(),
+            "sr" | "ss" | "eq" | "less" | "hs" | "same" | "below" | "topy" | "ofpy" | "py" | "L" | "D" | "Z" | "T" | "O" | "I" | "C" | "B" | "UC" => self.ty(Ty(n)).to_string(),
             _ => return None,
         };
         Some((kind.into(), what, rest.into()))
