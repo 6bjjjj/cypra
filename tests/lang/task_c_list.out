@@ -1,0 +1,11 @@
+exit 1
+task_c_list.cyp:8:5: error: spawned code calls a function value, which may be 'add', and that uses the global variable 'total'
+ 8 | a = spawn work()
+         ^^^^^
+  hint: pass the data as an argument instead of using a global
+task_c_list.cyp:7:27: note: the function value is called here
+ 7 | def work() -> int: return run_all([add])
+                               ^^^^^^^^^^^^^^
+task_c_list.cyp:5:27: note: the global is used here
+ 5 |     for _ in range(1000): total[0] += 1
+                               ^^^^^

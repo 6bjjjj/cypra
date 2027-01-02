@@ -72,7 +72,7 @@ impl Checker {
             let stmts = self.modules[m].stmts.clone();
             self.scan_block(&stmts, &mut s);
         }
-        let usable = |c: &Checker, k: u32| c.class_def(k).kind == ClassKind::Class && c.class_def(k).tparams.is_empty() && !c.modules[c.classes[k as usize].module].is_std;
+        let usable = |c: &Checker, k: u32| (c.class_def(k).kind == ClassKind::Class || c.class_def(k).named) && c.class_def(k).tparams.is_empty() && !c.modules[c.classes[k as usize].module].is_std;
         // some object of class `c`, of a class above or below it gets an attribute `n` of its own
         let on_objects = |k: &Checker, c: u32, n: &String| s.on_objects.contains(n) || s.on_self.iter().any(|(o, m)| m == n && (k.derives(*o, c) || k.derives(c, *o)));
         let mut set: HashSet<(u32, String)> = HashSet::new();

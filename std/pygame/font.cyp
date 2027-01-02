@@ -13,9 +13,9 @@ import _pixels
 from pygame.surface import Surface
 from pygame.color import argb, Color
 
-extern "fonts.h" link "gdi32" def cyf_there() -> bool
+extern "fonts.h" link "gdi32" def cyf_there() -> bool threadsafe
 extern "fonts.h" link "usp10" def cyf_open(name: str, size: int, bold: bool, italic: bool) -> File
-extern "fonts.h" def cyf_metric(cell: File, what: int) -> int
+extern "fonts.h" def cyf_metric(cell: File, what: int) -> int threadsafe
 extern "fonts.h" def cyf_real_name(cell: File) -> str
 extern "fonts.h" def cyf_add_file(path: str) -> int
 extern "fonts.h" def cyf_names(out: list[str]) -> int

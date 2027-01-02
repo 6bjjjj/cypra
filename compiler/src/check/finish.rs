@@ -121,6 +121,7 @@ impl Checker {
             while let Some(v) = self.t.open_var(t) {
                 let none = matches!(self.t.vars[v as usize].what, "optional value" | "literal None");
                 self.t.vars[v as usize].bound = Some(if none { PTR } else { INT });
+                self.t.vars[v as usize].guess = true;
                 t = self.t.settle(t);
             }
         }
@@ -289,6 +290,13 @@ impl Checker {
         }
         if matches!(n, Need::ToPy | Need::FromPy) {
             let to = n == Need::ToPy;
+            let parts = match self.t.k(t).clone() {
+                TyK::Fn(_, r) => vec![r],
+                _ => self.t.children(t),
+            };
+            if to && parts.into_iter().any(|x| { let x = self.t.resolve(x); matches!(self.t.k(x), TyK::Fn(..)) }) {
+                return Err(Error::new(sp, format!("a value of type {} cannot be passed to Python", self.t.show(t))).hint("a function can only be passed on its own"));
+            }
             return match self.t.k(t).clone() {
                 TyK::Bool | TyK::Int(_) | TyK::F64 | TyK::F32 | TyK::Str | TyK::Py => Ok(()),
                 TyK::Unit | TyK::Never if to => Ok(()),
@@ -336,6 +344,12 @@ impl Checker {
                 // None == x asks x
                 if n == Need::Eq && self.asks_about_none(x) {
                     let m = self.find_method(x, "$none")?.expect("every class has one");
+                    let i = self.instantiate(None, &m.def, m.module, Some(m.owner), None, vec![], HashMap::new(), sp)?;
+                    self.dunders.insert((self.t.resolve(x), "$none"), i);
+                }
+                // null of a document is None
+                if n == Need::Eq && self.is_json(x) {
+                    let m = self.find_method(x, "is_null")?.expect("a method of json.Value");
                     let i = self.instantiate(None, &m.def, m.module, Some(m.owner), None, vec![], HashMap::new(), sp)?;
                     self.dunders.insert((self.t.resolve(x), "$none"), i);
                 }
@@ -481,6 +495,7 @@ impl Checker {
                 _ => break,
             };
             self.t.vars[v as usize].bound = Some(d);
+            self.t.vars[v as usize].guess = true;
             r = self.t.settle(r);
         }
         if let Some(v) = self.t.open_var(r) {

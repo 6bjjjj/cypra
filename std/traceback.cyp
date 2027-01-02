@@ -8,10 +8,10 @@
 # They name the place where the exception was raised. The calls that led there are shown only for an exception that ends the program, or
 # with `cypra run --debug`; extract_tb(), walk_tb() and the classes for stack frames do not exist.
 
-extern def cys_raised_type() -> str
-extern def cys_raised_text() -> str
-extern def cys_raised_loc() -> ptr
-extern def cys_loc_text(loc: ptr) -> str
+extern def cys_raised_type() -> str threadsafe
+extern def cys_raised_text() -> str threadsafe
+extern def cys_raised_loc() -> ptr threadsafe
+extern def cys_loc_text(loc: ptr) -> str threadsafe
 
 def _text(place: str, name: str, message: str) -> list[str]:
     out = ["Traceback (most recent call last):\n"]

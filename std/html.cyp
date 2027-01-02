@@ -5,9 +5,8 @@
 #
 # unescape() knows all numbers and names of HTML 5, by its rules: old names also without the semicolon, wrong numbers become U+FFFD.
 
-def escape(s: str, quote: bool = True) -> str:
-    t = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    return t.replace("\"", "&quot;").replace("'", "&#x27;") if quote else t
+extern "html.h" def cyh_escape(s: str, quote: bool) -> str threadsafe
+def escape(s: str, quote: bool = True) -> str: return cyh_escape(s, quote)
 
 _names: dict[str, str] = {}
 def _table() -> dict[str, str]:

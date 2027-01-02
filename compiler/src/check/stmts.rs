@@ -165,8 +165,24 @@ impl Checker {
         r
     }
 
+    /// `x.__dict__` or `vars(x)`: a new dict with the attributes of the object
+    pub fn own_dict(&self, fx: &Fx, e: &Expr) -> bool {
+        match &e.kind {
+            EK::Attr(_, n) => n == "__dict__",
+            EK::Call(f, a) => a.len() == 1 && matches!(&f.kind, EK::Name(n) if n == "vars" && !fx.names.contains_key(n) && self.lookup(fx.module, n).is_none()),
+            EK::Paren(x) => self.own_dict(fx, x),
+            _ => false,
+        }
+    }
+    pub fn dict_is_a_copy(sp: Span) -> Error {
+        Error::new(sp, "the attributes of an object cannot be changed through its __dict__: it is a new dict with their values").hint("write obj.name = value for each of them")
+    }
     fn stmt_inner(&mut self, fx: &mut Fx, s: &Stmt, out: &mut Vec<TS>) -> Res<()> {
         let sp = s.span;
+        let places: &[Expr] = match &s.kind { SK::Assign(t, _) => t, SK::AugAssign(t, ..) => std::slice::from_ref(t), SK::Del(v) => v, _ => &[] };
+        if let Some(t) = places.iter().find(|t| matches!(&t.kind, EK::Index(b, _) if self.own_dict(fx, b))) {
+            return Err(Self::dict_is_a_copy(t.span));
+        }
         let mut push = |k: SX| out.push(TS { k, sp });
         match &s.kind {
             SK::Pass => {}
@@ -1128,7 +1144,8 @@ impl Checker {
     /// `b` of a target `b.n` that is a property with a setter
     fn has_setter(&mut self, fx: &mut Fx, target: &Expr) -> Res<Option<TE>> {
         let EK::Attr(b, n) = &target.kind else { return Ok(None) };
-        if !(self.setters.contains(n) || self.is_property(n)) || self.module_of(fx, b).is_some() || self.class_of(fx, b).is_some() || fx.init_of.is_some() && self.path(fx, b).as_deref() == Some("L0") && !self.setters.contains(n) {
+        let own = n == "message" && self.from_python(fx.module); // (of a class below: see setter_of)
+        if !(own || self.setters.contains(n) || self.is_property(n)) || self.module_of(fx, b).is_some() || self.class_of(fx, b).is_some() || fx.init_of.is_some() && self.path(fx, b).as_deref() == Some("L0") && !self.setters.contains(n) {
             return Ok(None);
         }
         let bv = self.value(fx, b, None)?;
@@ -1149,7 +1166,10 @@ impl Checker {
         }
         let ci = self.class_inst(ty)?;
         let field = self.class_insts[ci].fields.iter().any(|f| f.name == n);
-        Ok((field && self.property_below(ty, n) && !self.exact(fx)).then(|| format!("$set {n}")))
+        // (a class below has a `message` that is not the text of the exception)
+        let other = n == "message" && self.from_python(fx.module) && self.class_insts[ci].fields.iter().rev().find(|f| f.name == n).is_some_and(|f| self.modules[f.module].is_std)
+            && self.adt(ty).is_some_and(|(c, _)| self.below(c).iter().any(|k| self.own_message(*k)));
+        Ok((field && (self.property_below(ty, n) || other) && !self.exact(fx)).then(|| format!("$set {n}")))
     }
     /// `x.p = v` for a property with a setter.
     fn setter(&mut self, fx: &mut Fx, target: &Expr, v: impl FnOnce(&mut Checker, &mut Fx, Option<Ty>) -> Res<TE>, sp: Span) -> Res<Option<Vec<TS>>> {
@@ -1161,7 +1181,7 @@ impl Checker {
         if let (true, Some(ty), TX::Local(0)) = (name.starts_with('$'), fx.init_of, &bv.k) {
             // the constructor has set it, though objects of the subclass have it nowhere
             let ci = self.class_inst(ty)?;
-            if let Some(i) = self.class_insts[ci].fields.iter().position(|f| f.name == *n) {
+            if let Some(i) = self.class_insts[ci].fields.iter().rposition(|f| f.name == *n) {
                 self.mark_late(ci, i, sp)?;
                 fx.flow.assigned.insert(Var::F(i as u32));
             }
@@ -1229,7 +1249,7 @@ impl Checker {
             EK::Attr(b, n) => {
                 if let (Some(ty), Some("L0")) = (fx.init_of, self.path(fx, b).as_deref()) {
                     let ci = self.class_inst(ty)?;
-                    if let Some(i) = self.class_insts[ci].fields.iter().position(|f| f.name == *n) {
+                    if let Some(i) = self.class_insts[ci].fields.iter().rposition(|f| f.name == *n) {
                         let ty = self.class_insts[ci].fields[i].ty;
                         return Ok(te(TX::Field(bx(self.local(fx, 0, sp)), i as u32, false), ty, sp));
                     }
@@ -1331,7 +1351,7 @@ impl Checker {
             let ended = fx.decl_path.get(&l).is_some_and(|d| !d.is_empty() && *d != fx.path);
             let kind = self.other_sequence(v.ty, t);
             let split = same_block && fx.is_private(l) && (force || objects || kind || self.stays_int(v.ty, t) || (ended && self.resized(&v, t) && !self.is_annotated(fx, l)));
-            match if split || objects || kind { Err(v) } else { self.convert(Some(fx), v, t)? } {
+            match if split || objects || kind { Err(v) } else { self.convert_variable(fx, v, t)? } {
                 Ok(v) => return Ok(self.set_local(fx, l, v, orig, none, sp)),
                 Err(x) if split => v = x,
                 Err(x) => {
@@ -1378,7 +1398,7 @@ impl Checker {
             fx.weak.insert(l, w);
         }
         let t = fx.locals[l as usize].ty;
-        let v = self.coerce(fx, v, t, &format!("'{n}'"))?;
+        let v = self.coerce_variable(fx, v, t, &format!("'{n}'"))?;
         Ok(self.set_local(fx, l, v, orig, none, sp))
     }
 
@@ -1513,7 +1533,7 @@ impl Checker {
             let ended = decl.as_ref().is_some_and(|d| !d.0.is_empty() && d.0 != fx.path);
             let kind = self.other_sequence(v.ty, t);
             let split = fx.is_module && same_block && !self.globals[g as usize].used_in_fn && (force || objects || kind || self.stays_int(v.ty, t) || (ended && self.resized(&v, t) && !fx.annotated_globals.contains(&g)));
-            match if split || objects || kind { Err(v) } else { self.convert(Some(fx), v, t)? } {
+            match if split || objects || kind { Err(v) } else { self.convert_variable(fx, v, t)? } {
                 Err(x) if split => v = x,
                 Ok(x) => {
                     v = x;
@@ -1575,7 +1595,7 @@ impl Checker {
             }
         };
         let t = self.globals[g as usize].ty;
-        let v = self.coerce(fx, v, t, &format!("'{n}'"))?;
+        let v = self.coerce_variable(fx, v, t, &format!("'{n}'"))?;
         self.globals[g as usize].writes += if fx.loops.is_empty() && fx.is_module { 1 } else { 2 };
         if !fx.is_module {
             self.globals[g as usize].used_in_fn = true;
@@ -2181,6 +2201,7 @@ impl Checker {
                     return err(sp, "there is no value to loop over");
                 }
                 let l = match fx.names.get(n) {
+                    Some(&l) if self.ask_same(fx.locals[l as usize].ty, *ty, sp) => self.declare(fx, n, *ty, sp),
                     Some(&l) if fx.par.as_ref().is_none_or(|p| l > p.base) && !self.t.floats_literal(*ty, fx.locals[l as usize].ty) && !self.t.floats_literal(fx.locals[l as usize].ty, *ty) && self.t.can_unify(fx.locals[l as usize].ty, *ty) && !self.t.has_item(*ty) && !matches!(self.t.k(*ty), TyK::Fn(..)) && !matches!(fx.locals[l as usize].store, Store::Env(_)) => {
                         // also when a nested function shares it (a cell): Python has one variable of a name, and the function sees what the loop has set
                         self.t.unify(fx.locals[l as usize].ty, *ty);
@@ -2204,7 +2225,7 @@ impl Checker {
                     let t = self.temp(fx, *ty, sp);
                     vars.push((*s, *k, t));
                     let v = self.local(fx, t, sp);
-                    let (orig, v) = (v.ty, self.coerce(fx, v, lt, "the loop variable")?);
+                    let (orig, v) = (v.ty, self.coerce_variable(fx, v, lt, "the loop variable")?);
                     pre.push(TS { k: SX::Set(te(TX::Local(l), lt, sp), v), sp });
                     self.narrow_after(fx, &format!("L{l}"), lt, orig, false);
                 } else {
@@ -2560,6 +2581,12 @@ impl Checker {
         // Rebuild an iterable expression over temporaries and reuse the function-level code.
         let mut pre = vec![];
         let mut bind = |c: &mut Checker, fx: &mut Fx, v: TE| -> Expr {
+            // (a number stays one: a loop that begins at 0 needs no look at negative places)
+            if let (TX::Int(k), true) = (&v.k, v.ty == INT) {
+                if *k >= 0 {
+                    return mk_expr(EK::Int(*k as _), sp);
+                }
+            }
             let n = c.fresh("p");
             let l = c.declare(fx, &n, v.ty, sp);
             fx.flow.assigned.insert(Var::L(l));

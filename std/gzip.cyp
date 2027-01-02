@@ -11,7 +11,7 @@
 # BadGzipFile, EOFError when it ends too early, or zlib.error, as in Python.
 
 import zlib as _zlib, io as _io, time as _time, bits as _bits, _files
-extern def cys_platform() -> str
+extern def cys_platform() -> str threadsafe
 
 class BadGzipFile(OSError): pass
 

@@ -4,44 +4,44 @@
 # tools/glm_vectors.py: change it there. The functions behind it are templates that ask with hasattr(v, "z") how many components a vector has.
 
 import bits
-extern "glm.h" def sqrtf(x: f32) -> f32
-extern "glm.h" def sinf(x: f32) -> f32
-extern "glm.h" def cosf(x: f32) -> f32
-extern "glm.h" def tanf(x: f32) -> f32
-extern "glm.h" def asinf(x: f32) -> f32
-extern "glm.h" def acosf(x: f32) -> f32
-extern "glm.h" def atanf(x: f32) -> f32
-extern "glm.h" def atan2f(y: f32, x: f32) -> f32
-extern "glm.h" def sinhf(x: f32) -> f32
-extern "glm.h" def coshf(x: f32) -> f32
-extern "glm.h" def tanhf(x: f32) -> f32
-extern "glm.h" def expf(x: f32) -> f32
-extern "glm.h" def exp2f(x: f32) -> f32
-extern "glm.h" def logf(x: f32) -> f32
-extern "glm.h" def log2f(x: f32) -> f32
-extern "glm.h" def powf(x: f32, y: f32) -> f32
-extern "glm.h" def glb_floorf(x: f32) -> f32
-extern "glm.h" def glb_roundf(x: f32) -> f32
-extern "glm.h" def glb_evenf(x: f32) -> f32
-extern "glm.h" def __builtin_sqrt(x: float) -> float
-extern "glm.h" def __builtin_sin(x: float) -> float
-extern "glm.h" def __builtin_cos(x: float) -> float
-extern "glm.h" def __builtin_tan(x: float) -> float
-extern "glm.h" def __builtin_asin(x: float) -> float
-extern "glm.h" def __builtin_acos(x: float) -> float
-extern "glm.h" def __builtin_atan(x: float) -> float
-extern "glm.h" def __builtin_atan2(y: float, x: float) -> float
-extern "glm.h" def __builtin_sinh(x: float) -> float
-extern "glm.h" def __builtin_cosh(x: float) -> float
-extern "glm.h" def __builtin_tanh(x: float) -> float
-extern "glm.h" def __builtin_exp(x: float) -> float
-extern "glm.h" def __builtin_exp2(x: float) -> float
-extern "glm.h" def __builtin_log(x: float) -> float
-extern "glm.h" def __builtin_log2(x: float) -> float
-extern "glm.h" def __builtin_pow(x: float, y: float) -> float
-extern "glm.h" def __builtin_floor(x: float) -> float
-extern "glm.h" def __builtin_round(x: float) -> float
-extern "glm.h" def __builtin_rint(x: float) -> float
+extern "glm.h" def sqrtf(x: f32) -> f32 threadsafe
+extern "glm.h" def sinf(x: f32) -> f32 threadsafe
+extern "glm.h" def cosf(x: f32) -> f32 threadsafe
+extern "glm.h" def tanf(x: f32) -> f32 threadsafe
+extern "glm.h" def asinf(x: f32) -> f32 threadsafe
+extern "glm.h" def acosf(x: f32) -> f32 threadsafe
+extern "glm.h" def atanf(x: f32) -> f32 threadsafe
+extern "glm.h" def atan2f(y: f32, x: f32) -> f32 threadsafe
+extern "glm.h" def sinhf(x: f32) -> f32 threadsafe
+extern "glm.h" def coshf(x: f32) -> f32 threadsafe
+extern "glm.h" def tanhf(x: f32) -> f32 threadsafe
+extern "glm.h" def expf(x: f32) -> f32 threadsafe
+extern "glm.h" def exp2f(x: f32) -> f32 threadsafe
+extern "glm.h" def logf(x: f32) -> f32 threadsafe
+extern "glm.h" def log2f(x: f32) -> f32 threadsafe
+extern "glm.h" def powf(x: f32, y: f32) -> f32 threadsafe
+extern "glm.h" def glb_floorf(x: f32) -> f32 threadsafe
+extern "glm.h" def glb_roundf(x: f32) -> f32 threadsafe
+extern "glm.h" def glb_evenf(x: f32) -> f32 threadsafe
+extern "glm.h" def __builtin_sqrt(x: float) -> float threadsafe
+extern "glm.h" def __builtin_sin(x: float) -> float threadsafe
+extern "glm.h" def __builtin_cos(x: float) -> float threadsafe
+extern "glm.h" def __builtin_tan(x: float) -> float threadsafe
+extern "glm.h" def __builtin_asin(x: float) -> float threadsafe
+extern "glm.h" def __builtin_acos(x: float) -> float threadsafe
+extern "glm.h" def __builtin_atan(x: float) -> float threadsafe
+extern "glm.h" def __builtin_atan2(y: float, x: float) -> float threadsafe
+extern "glm.h" def __builtin_sinh(x: float) -> float threadsafe
+extern "glm.h" def __builtin_cosh(x: float) -> float threadsafe
+extern "glm.h" def __builtin_tanh(x: float) -> float threadsafe
+extern "glm.h" def __builtin_exp(x: float) -> float threadsafe
+extern "glm.h" def __builtin_exp2(x: float) -> float threadsafe
+extern "glm.h" def __builtin_log(x: float) -> float threadsafe
+extern "glm.h" def __builtin_log2(x: float) -> float threadsafe
+extern "glm.h" def __builtin_pow(x: float, y: float) -> float threadsafe
+extern "glm.h" def __builtin_floor(x: float) -> float threadsafe
+extern "glm.h" def __builtin_round(x: float) -> float threadsafe
+extern "glm.h" def __builtin_rint(x: float) -> float threadsafe
 
 
 # ---- begin of the vectors

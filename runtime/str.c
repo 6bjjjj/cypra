@@ -225,7 +225,16 @@ static inline char* bytes_new(i64 n) {
   if (CY_UNLIKELY(n > STR_MAX)) too_long(NULL);
   return (char*)cy_alloc(sizeof(CyObj) + (size_t)n, CY_T_BYTES) + sizeof(CyObj);
 }
-static i64 count_conts(const char* p, i64 n) { return count_if(p, n, -1); }
+static i64 count_conts(const char* p, i64 n) {
+  i64 total = 0;
+  while (n >= 64) {
+    if (!vhigh(vload(p) | vload(p + 16) | vload(p + 32) | vload(p + 48))) { p += 64; n -= 64; continue; }
+    const i64 k = n < 1024 ? n : 1024; /* some more are likely to be near */
+    total += count_if(p, k, -1);
+    p += k; n -= k;
+  }
+  return total + count_if(p, n, -1);
+}
 
 /* fill() for at most 512 bytes, which tells whether there is one behind ASCII */
 static inline bool fill_high(char* d, const char* s, i64 n) {
@@ -1387,11 +1396,13 @@ static const char uc_data[] =
 
 typedef struct UcRec { u32 flags; i32 delta[3]; } UcRec;
 typedef struct UcSpecial { u32 cp, to[3][3]; } UcSpecial; /* zero-terminated when shorter than 3 */
-static UcRec uc_rec[UC_RECORDS];
-static UcSpecial uc_special[UC_SPECIALS];
-static u32 uc_run[UC_RUNS];     /* first code point << 8 | record */
-static u16 uc_page[0x1101];     /* the run that holds code point i << 8 */
-static bool uc_ready;
+typedef struct UcTables {
+  UcRec rec[UC_RECORDS];
+  UcSpecial special[UC_SPECIALS];
+  u32 run[UC_RUNS];             /* first code point << 8 | record */
+  u16 page[0x1101];             /* the run that holds code point i << 8 */
+} UcTables;
+static const void* uc_made;     /* the UcTables of all threads, see cy_table_ready() */
 
 static u32 uc_next(const char** p) {
   u32 v = 0, c;
@@ -1405,45 +1416,49 @@ static u32 uc_next(const char** p) {
 }
 static i32 uc_delta(const char** p) { u32 z = uc_next(p); return (i32)(z >> 1) ^ -(i32)(z & 1); }
 
-/* Threads may get here together: they write the same final values. */
-static CY_COLD void uc_load(void) {
+static CY_COLD const UcTables* uc_load(void) {
+  UcTables* t = cy_table_room(sizeof *t);
   const char* p = uc_data;
   uc_next(&p);
   for (int i = 0; i < UC_RECORDS; i++) {
-    uc_rec[i].flags = uc_next(&p);
-    for (int k = 0; k < 3; k++) uc_rec[i].delta[k] = uc_delta(&p);
+    t->rec[i].flags = uc_next(&p);
+    for (int k = 0; k < 3; k++) t->rec[i].delta[k] = uc_delta(&p);
   }
   uc_next(&p);
   u32 cp = 0;
   for (int i = 0; i < UC_SPECIALS; i++) {
-    uc_special[i].cp = cp += uc_next(&p);
-    for (int k = 0; k < 3; k++) for (int j = 0, n = (int)uc_next(&p); j < n; j++) uc_special[i].to[k][j] = cp + (u32)uc_delta(&p);
+    t->special[i].cp = cp += uc_next(&p);
+    for (int k = 0; k < 3; k++) for (int j = 0, n = (int)uc_next(&p); j < n; j++) t->special[i].to[k][j] = cp + (u32)uc_delta(&p);
   }
   uc_next(&p);
   cp = 0;
   u32 page = 0;
   for (u32 i = 0; i < UC_RUNS; i++) {
     u32 r = uc_next(&p), n = uc_next(&p);
-    uc_run[i] = cp << 8 | r;
+    t->run[i] = cp << 8 | r;
     cp += r == 2 ? n * 2 : n;
-    for (; page << 8 < cp; page++) uc_page[page] = (u16)i;
+    for (; page << 8 < cp; page++) t->page[page] = (u16)i;
   }
-  uc_page[0x1100] = UC_RUNS - 1;
-  __atomic_store_n(&uc_ready, true, __ATOMIC_RELEASE);
+  t->page[0x1100] = UC_RUNS - 1;
+  return cy_table_ready(&uc_made, t, sizeof *t);
+}
+static inline const UcTables* uc_tables(void) {
+  const UcTables* t = __atomic_load_n(&uc_made, __ATOMIC_ACQUIRE);
+  return CY_LIKELY(t != NULL) ? t : uc_load();
 }
 
 /* Index of the run that holds c */
-static u32 uc_find(u32 c) {
-  if (CY_UNLIKELY(!__atomic_load_n(&uc_ready, __ATOMIC_ACQUIRE))) uc_load();
-  u32 lo = uc_page[c >> 8], hi = uc_page[(c >> 8) + 1], key = c << 8 | 255;
-  while (lo < hi) { u32 mid = (lo + hi + 1) / 2; if (uc_run[mid] <= key) lo = mid; else hi = mid - 1; }
+static u32 uc_find(const UcTables* t, u32 c) {
+  u32 lo = t->page[c >> 8], hi = t->page[(c >> 8) + 1], key = c << 8 | 255;
+  while (lo < hi) { u32 mid = (lo + hi + 1) / 2; if (t->run[mid] <= key) lo = mid; else hi = mid - 1; }
   return lo;
 }
 /* The record of c. *near is the run used last (0 = none yet), where the next character of a text usually is as well. */
 static inline const UcRec* uc_get_near(u32 c, u32* near) {
-  if (!*near || c < uc_run[*near] >> 8 || *near + 1 == UC_RUNS || c >= uc_run[*near + 1] >> 8) *near = uc_find(c);
-  u32 run = uc_run[*near], r = run & 255;
-  return &uc_rec[r == 2 ? (c - (run >> 8)) & 1 : r];
+  const UcTables* t = uc_tables();
+  if (!*near || c < t->run[*near] >> 8 || *near + 1 == UC_RUNS || c >= t->run[*near + 1] >> 8) *near = uc_find(t, c);
+  u32 run = t->run[*near], r = run & 255;
+  return &t->rec[r == 2 ? (c - (run >> 8)) & 1 : r];
 }
 static const UcRec* uc_get(u32 c) { u32 near = 0; return uc_get_near(c, &near); }
 
@@ -1593,7 +1608,7 @@ static CyS recase(CyS s, int how) {
     if (c == 0x3A3 && to == LOWER) sb_char(&sb, final_sigma(t, i) ? 0x3C2 : 0x3C3);
     else if (CY_LIKELY(!(r->flags & U_SPECIAL))) sb_char(&sb, c + (u32)r->delta[to]);
     else {
-      const UcSpecial* x = uc_special;
+      const UcSpecial* x = uc_tables()->special;
       while (x->cp != c) x++;
       for (int j = 0; j < 3 && x->to[to][j]; j++) sb_char(&sb, x->to[to][j]);
     }
@@ -1773,7 +1788,8 @@ void cy_sb_reserve(CySB* sb, i64 extra) {
   if (CY_UNLIKELY(extra > STR_MAX)) too_long(NULL);
   i64 need = sb->len + extra, cap = sb->cap * 2;
   if (CY_LIKELY(need <= sb->cap)) return;
-  if (cap < need) cap = need;
+  /* a big part at once: what follows it, the end of a page for instance, is not to copy all of it again */
+  if (cap < need) cap = need + (need >> 4) + 64;
   StrBuf* b;
   if (sb->p == sb->inl) {
     b = buf_new(&cap);
@@ -1951,11 +1967,21 @@ void cy_sb_u64(CySB* sb, u64 v) {
   sb_room(sb, 32);
   sb->len += put_u64(sb->p + sb->len, v);
 }
-void cy_sb_i64(CySB* sb, i64 v) {
+static __attribute__((noinline)) void sb_i64_long(CySB* sb, i64 v) {
   sb_room(sb, 32);
   char* p = sb->p + sb->len;
   *p = '-';
   sb->len += (v < 0) + put_u64(p + (v < 0), magnitude(v));
+}
+
+void cy_sb_i64(CySB* sb, i64 v) {
+  if (CY_UNLIKELY((u64)v >= 10000 || sb->cap - sb->len < 32)) { sb_i64_long(sb, v); return; }
+  /* two times two digits next to each other, the first one in the lowest byte */
+  const u32 x = (u32)v, high = x * 5243 >> 19 /* x / 100 */, two = high | (x - high * 100) << 16, tens = (two * 103 >> 10) & 0x000F000F, d = tens | (two - tens * 10) << 8;
+  const int zeros = __builtin_ctz(d | 1u << 24) & ~7; /* bits of leading zero digits */
+  const u32 t = (d | 0x30303030) >> zeros;
+  memcpy(sb->p + sb->len, &t, 4);
+  sb->len += 4 - zeros / 8;
 }
 
 CY_TEXT_FN(cy_str_num, CY_V(u64, front), CY_V(i64, n), CY_V(i64, v)) {
@@ -2030,8 +2056,7 @@ i64 cy_round_i(f64 v, const CyLoc* loc) {
 #define P_MIN 342
 #define P_MAX 324
 typedef struct P10 { u64 hi, lo; } P10;
-static P10 p10_tab[P_MIN + P_MAX + 1];
-static bool p10_ready;
+static const void* p10_made; /* P10[P_MIN + P_MAX + 1], see cy_table_ready() */
 
 typedef struct Big { int n; u32 w[320]; } Big; /* little-endian, no leading zero words */
 
@@ -2068,9 +2093,11 @@ static P10 big_top(const Big* b) {
   return r;
 }
 
-static CY_COLD void p10_load(void) { /* racing threads write the same values */
+static CY_COLD const P10* p10_load(void) {
+  const size_t size = (P_MIN + P_MAX + 1) * sizeof(P10);
+  P10* tab = cy_table_room(size);
   Big b = { .n = 1, .w = { 1 } };
-  for (int k = 0; k <= P_MAX; k++, big_mul(&b, 5, 0)) p10_tab[P_MIN + k] = big_top(&b);
+  for (int k = 0; k <= P_MAX; k++, big_mul(&b, 5, 0)) tab[P_MIN + k] = big_top(&b);
   b.n = 31; /* 2^960: at least 128 significant bits remain after the last division */
   memset(b.w, 0, sizeof b.w);
   b.w[30] = 1;
@@ -2078,13 +2105,14 @@ static CY_COLD void p10_load(void) { /* racing threads write the same values */
     u64 r = 0;
     for (int i = b.n; i--;) { r = r << 32 | b.w[i]; b.w[i] = (u32)(r / 5); r %= 5; }
     while (!b.w[b.n - 1]) b.n--;
-    p10_tab[P_MIN - k] = big_top(&b);
+    tab[P_MIN - k] = big_top(&b);
   }
-  __atomic_store_n(&p10_ready, true, __ATOMIC_RELEASE);
+  return cy_table_ready(&p10_made, tab, size);
 }
 static inline P10 pow10_of(int k) {
-  if (CY_UNLIKELY(!__atomic_load_n(&p10_ready, __ATOMIC_ACQUIRE))) p10_load();
-  return p10_tab[P_MIN + k];
+  const P10* tab = __atomic_load_n(&p10_made, __ATOMIC_ACQUIRE);
+  if (CY_UNLIKELY(!tab)) tab = p10_load();
+  return tab[P_MIN + k];
 }
 static inline int log2_p10(int k) { return k * 1741647 >> 19; } /* floor(log2(10^k)), |k| <= 1233 */
 
@@ -2414,7 +2442,7 @@ static void number_text(Txt s, bool ascii, CySB* sb, const char** from, const ch
       if (c >= 128) {
         u32 f = uc_get(c)->flags;
         /* a run of decimal digits starts at a zero and consists of whole groups of ten */
-        c = f & U_DECIMAL ? '0' + (c - (uc_run[uc_find(c)] >> 8)) % 10 : f & U_SPACE ? ' ' : '?';
+        c = f & U_DECIMAL ? '0' + (c - (uc_tables()->run[uc_find(uc_tables(), c)] >> 8)) % 10 : f & U_SPACE ? ' ' : '?';
       }
       cy_sb_reserve(sb, 1);
       sb->p[sb->len++] = (char)c;
@@ -2930,6 +2958,15 @@ static void put_field(CySB* sb, const char* body, i64 n, bool neg, int width, ch
   sb->len += pad + n + neg;
 }
 void cy_sb_pad(CySB* sb, u64 v, bool neg, int width, int how) {
+  if (CY_LIKELY(v < 100000000 && !neg && !(how & 3) && (u32)width <= 8 && sb->cap - sb->len >= 32)) {
+    const u64 d = digits8((u32)v), front = (d | 1ull << 56) & (0 - (d | 1ull << 56)); /* a bit in the first digit that counts */
+    const int zeros = __builtin_ctzll(front) & ~7, own = 8 - zeros / 8, n = own > width ? own : width;
+    const u64 empty = (1ull << zeros) - 1;
+    const u64 t = how & 4 ? d | ASCII0 : ((d | ASCII0) & ~empty) | (0x2020202020202020 & empty);
+    wr8(sb->p + sb->len, t >> 8 * (8 - n));
+    sb->len += n;
+    return;
+  }
   char body[72];
   const int n = how & 3 ? put_base(body, v, 4, how & 2 ? "0123456789ABCDEF" : "0123456789abcdef") : put_u64(body, v);
   put_field(sb, body, n, neg, width, how & 4 ? '0' : ' ');

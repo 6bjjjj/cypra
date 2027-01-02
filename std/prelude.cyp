@@ -225,6 +225,18 @@ def _iter_dict(d):
     if len(d) != n: raise RuntimeError("dictionary changed size during iteration")
     for k in d:
         yield k
+def _iter_values(d):
+    n = len(d)
+    __begin()
+    if len(d) != n: raise RuntimeError("dictionary changed size during iteration")
+    for v in d.values():
+        yield v
+def _iter_items(d):
+    n = len(d)
+    __begin()
+    if len(d) != n: raise RuntimeError("dictionary changed size during iteration")
+    for k, v in d.items():
+        yield (k, v)
 
 def _iter_set(s):
     n = len(s)
@@ -768,16 +780,16 @@ struct vartuple[T]:
 
 # ---------------------------------------------------------------- files
 
-extern def cys_platform() -> str
-extern def cys_file_tell(f: File) -> int
-extern def cys_file_seek(f: File, offset: int, whence: int) -> int
-extern def cys_file_truncate(f: File, size: int) -> int
-extern def cys_file_line(f: File) -> list[u8]
-extern def cys_file_name(f: File) -> str
-extern def cys_file_mode(f: File) -> str
-extern def cys_file_can(f: File, write: bool) -> bool
-extern def cys_file_closed(f: File) -> bool
-extern def cys_file_isatty(f: File) -> bool
+extern def cys_platform() -> str threadsafe
+extern def cys_file_tell(f: File) -> int threadsafe
+extern def cys_file_seek(f: File, offset: int, whence: int) -> int threadsafe changes f
+extern def cys_file_truncate(f: File, size: int) -> int threadsafe changes f
+extern def cys_file_line(f: File) -> list[u8] threadsafe changes f
+extern def cys_file_name(f: File) -> str threadsafe
+extern def cys_file_mode(f: File) -> str threadsafe
+extern def cys_file_can(f: File, write: bool) -> bool threadsafe
+extern def cys_file_closed(f: File) -> bool threadsafe
+extern def cys_file_isatty(f: File) -> bool threadsafe
 
 # The methods and attributes that files have besides those of the compiler: f.seek(0) is _file_seek(f, 0). Positions count bytes.
 def _file_seek(f: File, offset: int, whence: int = 0) -> int: return cys_file_seek(f, offset, whence)
@@ -928,8 +940,8 @@ class EncodedFile:
     def __exit__(self): self.close()
 
 # __file__: the source, or where it would be next to the program when it was copied to another machine together with its files
-extern def cys_isfile(path: str) -> bool
-extern def cys_exe_path() -> str
+extern def cys_isfile(path: str) -> bool threadsafe
+extern def cys_exe_path() -> str threadsafe
 def _source_file(path: str, near: str) -> str:
     if cys_isfile(path): return path
     exe = cys_exe_path()
@@ -1546,17 +1558,17 @@ type StopAsyncIteration = StopIteration
 
 # ---------------------------------------------------------------- complex numbers
 
-extern def __builtin_hypot(x: float, y: float) -> float
-extern def __builtin_scalbn(x: float, n: i32) -> float
-extern def __builtin_fabs(x: float) -> float
-extern def __builtin_copysign(x: float, y: float) -> float
-extern def __builtin_isfinite(x: float) -> i32
-extern def __builtin_floor(x: float) -> float
-extern def __builtin_exp(x: float) -> float
-extern def __builtin_log(x: float) -> float
-extern def __builtin_sin(x: float) -> float
-extern def __builtin_cos(x: float) -> float
-extern def __builtin_atan2(y: float, x: float) -> float
+extern def __builtin_hypot(x: float, y: float) -> float threadsafe
+extern def __builtin_scalbn(x: float, n: i32) -> float threadsafe
+extern def __builtin_fabs(x: float) -> float threadsafe
+extern def __builtin_copysign(x: float, y: float) -> float threadsafe
+extern def __builtin_isfinite(x: float) -> i32 threadsafe
+extern def __builtin_floor(x: float) -> float threadsafe
+extern def __builtin_exp(x: float) -> float threadsafe
+extern def __builtin_log(x: float) -> float threadsafe
+extern def __builtin_sin(x: float) -> float threadsafe
+extern def __builtin_cos(x: float) -> float threadsafe
+extern def __builtin_atan2(y: float, x: float) -> float threadsafe
 
 # Complex numbers calculate as in CPython (complexobject.c), to the last bit. An int or float next to one becomes one first.
 struct complex:

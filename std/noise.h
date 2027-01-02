@@ -56,16 +56,12 @@ static const CyListU8 cyn_plain_list = { { CY_T_LIST_U8, 0 }, (u8*)cyn_plain_, (
 static inline CyListU8* cyn_plain(void) { return (CyListU8*)&cyn_plain_list; }
 
 /* kind: 2 and 3 simplex, 12 and 13 gradient noise. The points are (x[k * dx], y[k * dy], z[k * dz]) for k < n: a distance of 0 repeats one number. */
-#ifdef CYX_PICK
-CY_ONE int cyn_vbmi;
-#endif
 static void cyn_line(i64 kind, const void* table, const void* x, i64 xi, i64 dx, const void* y, i64 yi, i64 dy, const void* z, i64 zi, i64 dz, i64 n,
                      i64 octaves, f32 persistence, f32 lacunarity, f32 base, i64 rx, i64 ry, i64 rz, const void* out, i64 at) {
   cyn_job j = { (const u8*)cyx_at(table), CYX_F(x, xi), CYX_F(y, yi), CYX_F(z, zi), dx, dy, dz, n, octaves, persistence, lacunarity, base, { rx, ry, rz }, CYX_F(out, at) };
 #ifdef CYX_PICK
-  if (!cyn_vbmi) cyn_vbmi = __builtin_cpu_supports("avx512vbmi") ? 1 : 2;
   i64 w = cyx_width();
-  if (w == 64 && cyn_vbmi == 2) w = 32;
+  if (w == 64 && !__builtin_cpu_supports("avx512vbmi")) w = 32;
   if (w == 64) cyn_run_64(kind, &j); else if (w == 32) cyn_run_32(kind, &j); else cyn_run_16(kind, &j);
 #else
   cyn_run(kind, &j);

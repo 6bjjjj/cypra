@@ -12,25 +12,25 @@
 # Differences from Python: a TCP server gets its address at listen(), not at bind(); SO_REUSEADDR is always as it should be, and most
 # other options are accepted without effect. There are no Unix sockets and no raw sockets. Encryption: net.connect_tls().
 
-extern def cys_tcp_connect(host: str, port: int, timeout: float) -> int
-extern def cys_tcp_listen(host: str, port: int, backlog: int) -> int
-extern def cys_tcp_accept(listener: int) -> int
-extern def cys_tcp_send(h: int, data: list[u8])
-extern def cys_tcp_recv(h: int, max: int) -> list[u8]
-extern def cys_tcp_close(h: int)
-extern def cys_own(h: int) -> File
-extern def cys_tcp_poll(h: int, seconds: float) -> bool
-extern def cys_tcp_timeout(h: int, seconds: float)
-extern def cys_tcp_shutdown(h: int)
-extern def cys_sock_address(h: int, peer: bool) -> str
-extern def cys_resolve(host: str, v6: bool) -> str
-extern def cys_udp_open(v6: bool) -> int
-extern def cys_udp_bind(h: int, host: str, port: int)
-extern def cys_udp_send(h: int, data: list[u8], host: str, port: int)
-extern def cys_udp_recv(h: int, max: int) -> list[u8]
-extern def cys_udp_sender() -> str
-extern def cys_sock_option(h: int, option: int, value: int)
-extern def cys_hostname() -> str
+extern def cys_tcp_connect(host: str, port: int, timeout: float) -> int threadsafe
+extern def cys_tcp_listen(host: str, port: int, backlog: int) -> int threadsafe
+extern def cys_tcp_accept(listener: int) -> int threadsafe
+extern def cys_tcp_send(h: int, data: list[u8]) threadsafe
+extern def cys_tcp_recv(h: int, max: int) -> list[u8] threadsafe
+extern def cys_tcp_close(h: int) threadsafe
+extern def cys_own(h: int) -> File threadsafe
+extern def cys_tcp_poll(h: int, seconds: float) -> bool threadsafe
+extern def cys_tcp_timeout(h: int, seconds: float) threadsafe
+extern def cys_tcp_shutdown(h: int) threadsafe
+extern def cys_sock_address(h: int, peer: bool) -> str threadsafe
+extern def cys_resolve(host: str, v6: bool) -> str threadsafe
+extern def cys_udp_open(v6: bool) -> int threadsafe
+extern def cys_udp_bind(h: int, host: str, port: int) threadsafe
+extern def cys_udp_send(h: int, data: list[u8], host: str, port: int) threadsafe
+extern def cys_udp_recv(h: int, max: int) -> list[u8] threadsafe
+extern def cys_udp_sender() -> str threadsafe
+extern def cys_sock_option(h: int, option: int, value: int) threadsafe
+extern def cys_hostname() -> str threadsafe
 
 AF_UNSPEC = 0
 AF_INET = 2

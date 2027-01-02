@@ -18,6 +18,7 @@ pub mod cores;
 mod flows;
 mod when;
 pub mod order;
+mod unchanged;
 
 type Bits = u64;
 const SHARED: Bits = 1 << 63;
@@ -60,6 +61,8 @@ struct Summary {
     globals: Vec<(u32, Span)>,
     /// Uses Python objects, which belong to the main thread.
     python: Option<Span>,
+    /// Calls a C function that does not say what it does when several threads call it: which one, and where.
+    unguarded: Option<(u32, Span)>,
     /// Types of function values it calls (transitively).
     fn_calls: Vec<(Ty, Span)>,
 }
@@ -87,25 +90,10 @@ const CHANGES_NOTHING: &[&str] = &[
     "chan.close", "chan.new", "chan.recv", "chan.send", "chan.try", "clone", "deep.copy", "generator.begin", "generator.part", "global.set", "input", "item.size", "iter.begin", "iter.pass", "iter.suspended",
     "open", "task.done", "task.join", "local.checked", "local.mark",
 ];
-/// Does this C function of the library change the list that is its argument `k`? In doubt yes. (What a C function of the program does is not known to the compiler, SPEC section 11.)
-fn c_changes(name: &str, k: usize) -> bool {
-    match name {
-        "cyb_store16" | "cyb_store32" | "cyb_store64" | "cyb_store128" | "cyb_append" | "cyn_add" | "cyn_sub" | "cyn_mul" | "cyn_read" | "cyx_softmax" => k == 0,
-        // (the first list of cyn_divmod gets the quotient, or is an empty one that says: no quotient)
-        "cyn_divmod" | "cyn_digits" | "cyc_encode" | "cyx_fill" => k == 1,
-        "cyc_decode" | "cyx_add" | "cyx_copy" | "cyx_copy8" | "cyx_exp" | "cyx_gelu" | "cyx_mul" | "cyx_tanh" => k == 2,
-        "cyx_axpy" | "cyx_scale" => k == 3,
-        "cyx_quantise" => k > 4,
-        "cyx_rows_dot" | "cyx_rows_sum" => k == 7,
-        "cyx_float_panels" | "cyx_panels" => k > 10,
-        "cyr_matches" | "cyr_pages" => k != 0,
-        "cyn_line" => k > 11,
-        "cyx_argmax" | "cyx_dot" | "cyx_dot64" | "cyx_dot_u8i8" | "cyx_largest" | "cyx_skip" | "cyx_sum" | "cyx_sum64" | "cym_put" | "cyo_write" | "cys_tcp_send" | "cys_tls_send" | "cys_udp_send"
-        | "cys_spawn" | "cys_spawn_talk" | "cys_utime" | "cys_fiber_poll" | "cyr_define" | "cygl_link" => false,
-        n => !n.starts_with("cyb_load"),
-    }
+/// The list that the operation makes an address of
+fn behind(e: &TE) -> Option<&TE> {
+    if let TX::Op("list.ptr", v) = &e.k { v.first() } else { None }
 }
-
 /// The global variable that `e` is, or is a part of.
 fn root_global(cx: &Cx, e: &TE) -> Option<u32> {
     match &e.k {
@@ -124,6 +112,8 @@ struct Fx<'a> {
     open: Vec<InstId>,
     /// Methods that showing, comparing or hashing a type may call.
     hidden: HashMap<Ty, Vec<InstId>>,
+    /// See `functions_in`
+    inside: HashMap<Ty, Vec<Ty>>,
     /// Global variables assigned once whose objects nobody changes: every thread may read them.
     frozen: HashSet<u32>,
     /// Global variables that may lead to the same objects: representative of each group.
@@ -132,6 +122,7 @@ struct Fx<'a> {
     touched: HashSet<u32>,
     /// The loops that are looked at now belong to the library: it divides its lists between the iterations itself
     library: bool,
+    /// Addresses of lists that are arguments of C functions. What happens to these lists is in the declaration; an address that goes anywhere else counts as a change of the list.
     /// Global variables that are assigned while a task may be running, with these tasks
     while_running: HashMap<u32, BTreeSet<InstId>>,
     /// Global variables with a struct that is changed where it lies while a task may be running: they are not constants, whatever their type
@@ -142,6 +133,8 @@ struct Fx<'a> {
     apart: bool,
     /// Regions: the functions that a function value of each type may be. Two types of functions are never converted into each other.
     values: Option<HashMap<Ty, Vec<InstId>>>,
+    /// Proofs (unchanged.rs): whatever is not known to only read counts as a change
+    strict: bool,
 }
 
 #[derive(Clone)]
@@ -197,9 +190,14 @@ pub fn check(c: &mut Checker) -> Res<()> {
     if !c.uses_threads {
         return Ok(());
     }
-    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), while_running: HashMap::new(), library: false, as_locals: HashMap::new(), apart: false, values: None };
+    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), inside: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), while_running: HashMap::new(), library: false, as_locals: HashMap::new(), apart: false, strict: false, values: None };
     f.link_globals();
     f.find_frozen();
+    // Functions used as values, by type: code that calls a value of that type may reach them.
+    let mut values: Vec<(Ty, InstId)> = vec![];
+    for i in 0..f.c.insts.len() {
+        walk::deep(&f.c.insts[i].body.stmts, &mut |e| if let TX::ItemFn(_, i) = &e.k { values.push((f.c.t.sh(e.ty), *i)) }, &mut |_| {});
+    }
     for library in [true, false] {
         // the summaries of the functions depend on it
         (f.library, f.sums) = (library, HashMap::new());
@@ -211,17 +209,12 @@ pub fn check(c: &mut Checker) -> Res<()> {
             walk::deep(&f.c.insts[i].body.stmts, &mut |_| {}, &mut |s| any |= matches!(s.k, SX::ParFor { .. }));
             if any {
                 let body = f.c.insts[i].body.clone(); // the loop may call its own function
-                f.parallel_loops(&body, i as InstId)?;
+                f.parallel_loops(&body, i as InstId, &values)?;
             }
         }
     }
     for (t, sp) in f.c.channels.clone() {
         f.sendable(t, sp)?;
-    }
-    // Functions used as values, by type: code that calls a value of that type may reach them.
-    let mut values: Vec<(Ty, InstId)> = vec![];
-    for i in 0..f.c.insts.len() {
-        walk::deep(&f.c.insts[i].body.stmts, &mut |e| if let TX::ItemFn(_, i) = &e.k { values.push((f.c.t.sh(e.ty), *i)) }, &mut |_| {});
     }
     for (i, sp) in f.c.spawned.clone() {
         let s = f.summary(i);
@@ -236,6 +229,13 @@ pub fn check(c: &mut Checker) -> Res<()> {
         if let Some(at) = s.python {
             return Err(Error::new(sp, "spawned code uses Python, which works on the main thread only")
                 .hint("get the data out of Python first and pass it as Cypra values").note("Python is used here", at));
+        }
+        if let Some((x, value, at, func)) = f.calls_unguarded(&s, &values) {
+            let (what, hint) = f.unguarded(x);
+            return Err(match func {
+                None => Error::new(sp, format!("data race: spawned code calls {what}")).hint(hint),
+                Some(n) => Error::new(sp, format!("data race: spawned code calls a function value, which may be '{n}', and that calls {what}")).hint(hint).note("the function value is called here", value),
+            }.note("it is called here", at));
         }
         // function values it calls may call further ones
         let mut todo = s.fn_calls.clone();
@@ -275,17 +275,51 @@ pub fn check(c: &mut Checker) -> Res<()> {
                 .hint("give it its value before the first task starts, or pass the value as an argument").note("it may be assigned while the task is running", at));
         }
     }
+    unchanged::answer(&mut f, &values);
     Ok(())
 }
 
 impl Fx<'_> {
+    /// The C function without a word about threads that this code calls, itself or through a function value: which one, where the code calls it or the value, where the call is, and
+    /// the name of the function that this value may be.
+    fn calls_unguarded(&mut self, s: &Summary, values: &[(Ty, InstId)]) -> Option<(u32, Span, Span, Option<String>)> {
+        if let Some((x, at)) = s.unguarded {
+            return Some((x, at, at, None));
+        }
+        let (mut todo, mut done) = (s.fn_calls.clone(), HashSet::new());
+        while let Some((t, at)) = todo.pop() {
+            if !done.insert(t) {
+                continue;
+            }
+            for (_, v) in values.iter().filter(|v| v.0 == t) {
+                let inner = self.summary(*v);
+                if let Some((x, call)) = inner.unguarded {
+                    return Some((x, at, call, Some(self.c.insts[*v as usize].def.name.clone())));
+                }
+                todo.extend(inner.fn_calls.iter().map(|x| (x.0, at)));
+            }
+        }
+        None
+    }
+    /// How a message names such a function, and what to do
+    fn unguarded(&self, x: u32) -> (String, String) {
+        let d = &self.c.externs[x as usize].def;
+        if self.c.modules.iter().any(|m| m.is_std && m.file == d.span.file) {
+            return ("a part of the library that belongs to one thread".into(), "do this before the threads start, or after they have ended".into());
+        }
+        let lists = d.params.iter().any(|p| !matches!(&p.ty, Some(crate::ast::TypeExpr { kind: crate::ast::TK::Name(n, _), .. }) if !matches!(n.as_str(), "ptr" | "list")));
+        (format!("the C function '{}', and its declaration does not say that several threads may call it at the same time", d.name),
+         format!("when they may, write 'threadsafe' behind the declaration{}", if lists { ", and 'threadsafe changes a' when it writes into the list 'a'" } else { "" }))
+    }
+
     /// Can a value of this type lead to something mutable?
     fn mutable(&mut self, t: Ty) -> bool {
         self.mutable_in(t, 0)
     }
     fn mutable_in(&mut self, t: Ty, depth: u32) -> bool {
         match self.c.t.k(t).clone() {
-            TyK::Int(_) | TyK::F64 | TyK::F32 | TyK::Bool | TyK::Str | TyK::Unit | TyK::Never | TyK::Ptr | TyK::CStr | TyK::Chan(_) | TyK::Var(_) => false,
+            TyK::Int(_) | TyK::F64 | TyK::F32 | TyK::Bool | TyK::Str | TyK::Unit | TyK::Never | TyK::CStr | TyK::Chan(_) | TyK::Var(_) => false,
+            TyK::Ptr => true, // the address of a list
             TyK::Opt(x) => self.mutable_in(x, depth),
             TyK::Tuple(v) => v.into_iter().any(|x| self.mutable_in(x, depth + 1)),
             TyK::Item(i) => !self.c.items[i as usize].captures.is_empty(),
@@ -307,7 +341,7 @@ impl Fx<'_> {
         }
     }
 
-    /// Files and running generators belong to one thread.
+    /// Files and running generators belong to one thread, and an address is good only as long as its list lives.
     fn sendable(&mut self, t: Ty, sp: Span) -> Res<()> {
         let mut seen = BTreeSet::new();
         let mut todo = vec![t];
@@ -323,17 +357,33 @@ impl Fx<'_> {
                 TyK::File | TyK::Iter(_) => {
                     return Err(Error::new(sp, format!("a value of type {} cannot be sent to another thread", self.c.t.show(x))).hint("open the file (or create the generator) inside the spawned function"));
                 }
+                TyK::Ptr => {
+                    return Err(Error::new(sp, "the address of a list cannot be sent to another thread: the list may change or end before that thread looks at it").hint("send the list; the thread can give its own copy to the C function"));
+                }
                 TyK::Adt(..) => {
                     let ci = self.c.class_inst(x)?;
                     // `_own: File?` in the library: a cell that threads may share, see cys_own() in os.c
-                    let std = self.c.adt(x).is_some_and(|(d, _)| self.c.modules[self.c.classes[d as usize].module].is_std);
-                    todo.extend(self.c.class_insts[ci].fields.iter().filter(|f| !(std && f.name == "_own")).map(|f| f.ty));
+                    let std = self.of_library(x);
+                    todo.extend(self.c.class_insts[ci].fields.iter().enumerate().filter(|(k, f)| !(*k < std && (f.name == "_own" || matches!(self.c.t.k(f.ty), TyK::Ptr)))).map(|(_, f)| f.ty)); // (an address there is that of a constant: `_loc` of an exception)
                     todo.extend(self.c.class_insts[ci].variants.iter().flat_map(|v| v.1.iter().map(|f| f.1)));
                 }
                 _ => todo.extend(self.c.t.children(x)),
             }
         }
         Ok(())
+    }
+
+    /// So many fields of a class, the first ones, are those of a class of the library: its own class, or the one it is made from
+    fn of_library(&self, t: Ty) -> usize {
+        let mut t = self.c.t.sh(t);
+        loop {
+            let (Some(ci), Some((d, _))) = (self.c.class_map.get(&t), self.c.adt(t)) else { return 0 };
+            if self.c.modules[self.c.classes[d as usize].module].is_std {
+                return self.c.class_insts[*ci].fields.len();
+            }
+            let Some(p) = self.c.class_insts[*ci].parent else { return 0 };
+            t = self.c.t.sh(p);
+        }
     }
 
     fn global_is_const(&mut self, g: u32) -> bool {
@@ -413,7 +463,7 @@ impl Fx<'_> {
                 let i = self.open[k];
                 let old = self.active[&i].clone();
                 let new = self.compute(i);
-                let key = |s: &Summary| (s.returns, s.globals.len(), s.fn_calls.len(), s.python.is_some(), s.keeps);
+                let key = |s: &Summary| (s.returns, s.globals.len(), s.fn_calls.len(), (s.python.is_some(), s.unguarded.is_some()), s.keeps);
                 stable &= key(&old) == key(&new) && old.mutates == new.mutates && old.links == new.links;
                 self.active.insert(i, new);
                 k += 1;
@@ -497,6 +547,37 @@ impl Fx<'_> {
         out
     }
 
+    /// The types of all functions that somebody who gets a value of this type can reach: the value itself, one in a list, in an object of this class or of one below it, or one that
+    /// another function gives back or puts into a list that it is given. C and Python may call all of them.
+    fn functions_in(&mut self, t: Ty) -> Vec<Ty> {
+        let t = self.c.t.sh(t);
+        if let Some(v) = self.inside.get(&t) {
+            return v.clone();
+        }
+        let (mut seen, mut todo) = (BTreeSet::new(), vec![t]);
+        while let Some(x) = todo.pop() {
+            let x = self.c.t.sh(x);
+            if !seen.insert(x) {
+                continue;
+            }
+            todo.extend(self.c.t.children(x));
+            if let TyK::Item(i) = *self.c.t.k(x) {
+                todo.extend(self.c.items[i as usize].captures.iter().map(|c| c.ty));
+            }
+            let Some((d, _)) = self.c.adt(x) else { continue };
+            for k in 0..self.c.class_insts.len() {
+                let (y, other) = (self.c.t.sh(self.c.class_insts[k].ty), self.c.class_insts[k].def != d);
+                if y == x || other && self.c.is_sub(y, x).unwrap_or(true) {
+                    let c = &self.c.class_insts[k];
+                    todo.extend(c.fields.iter().map(|f| f.ty).chain(c.variants.iter().flat_map(|v| v.1.iter().map(|f| f.1))));
+                }
+            }
+        }
+        let v: Vec<Ty> = seen.into_iter().filter(|x| matches!(self.c.t.k(*x), TyK::Fn(..))).collect();
+        self.inside.insert(t, v.clone());
+        v
+    }
+
     /// Effects of showing/comparing/hashing operand `e` whose origin is `o`.
     fn implicit(&mut self, cx: &mut Cx, e: &TE, o: Origin) {
         for i in self.hidden_calls(e.ty) {
@@ -512,6 +593,9 @@ impl Fx<'_> {
                 let name = self.c.insts[i as usize].def.name.clone();
                 self.mutate(cx, o.all() | (s.all() & SHARED), None, &format!("'{name}', which runs here, changes an object that other threads can see"), e.sp);
             }
+            if self.self_by_ptr(i) && s.all() & own_bit(0) != 0 {
+                self.store(cx, e, None, false, e.sp);
+            }
         }
     }
 
@@ -519,6 +603,9 @@ impl Fx<'_> {
     fn inherit(&mut self, cx: &mut Cx, s: &Summary, sp: Span) {
         if s.python.is_some() && cx.sum.python.is_none() {
             cx.sum.python = s.python;
+        }
+        if cx.sum.unguarded.is_none() {
+            cx.sum.unguarded = s.unguarded;
         }
         for (g, _) in &s.globals {
             if !cx.sum.globals.iter().any(|x| x.0 == *g) {
@@ -743,12 +830,12 @@ impl Fx<'_> {
     fn makes_copy(&self, e: &TE) -> bool {
         match &e.k {
             TX::Slice(..) => true,
-            TX::Op(n, _) => !TAKES_ELEMENT.contains(n) && !matches!(*n, "local.checked" | "generator.part") && !n.starts_with("py."),
+            TX::Op(n, _) => !TAKES_ELEMENT.contains(n) && !matches!(*n, "local.checked" | "generator.part" | "list.ptr") && !n.starts_with("py."),
             _ => false,
         }
     }
 
-    fn parallel_loops(&mut self, body: &Body, me: InstId) -> Res<()> {
+    fn parallel_loops(&mut self, body: &Body, me: InstId, values: &[(Ty, InstId)]) -> Res<()> {
         let mut loops: Vec<TS> = vec![];
         walk::deep(&body.stmts, &mut |_| {}, &mut |s| {
             // (loops for the graphics card have rules of their own: gpu/analyse.rs)
@@ -777,6 +864,14 @@ impl Fx<'_> {
                 }
             }
             self.fixpoint(&mut cx, b, None);
+            if let Some((x, at, inside, func)) = self.calls_unguarded(&cx.sum, values) {
+                let (what, hint) = self.unguarded(x);
+                let e = Error::new(at, match func {
+                    None => format!("data race: a parallel loop calls {what}"),
+                    Some(n) => format!("data race: a parallel loop calls a function value, which may be '{n}', and that calls {what}"),
+                }).hint(hint);
+                return Err(if at == inside { e } else { e.note("it is called here", inside) }.note("the parallel loop is here", s.sp));
+            }
             let mut race = false;
             for (ty, bits) in cx.sum.mutates.clone() {
                 race |= bits & (SHARED | ENV) != 0;
@@ -831,8 +926,9 @@ impl Fx<'_> {
                 written.insert(l);
             }
         }
+        let arrays = self.array_reads(b, var, inner, at)?;
         // functions called in the loop may use the same variables
-        let busy: Vec<LocalId> = written.iter().copied().chain(reductions.iter().map(|r| r.0)).collect();
+        let busy: Vec<LocalId> = written.iter().chain(&arrays).copied().chain(reductions.iter().map(|r| r.0)).collect();
         let globals: Vec<(u32, LocalId)> = self.c.par_globals.iter().filter(|(s, l, _)| *s == at && busy.contains(l)).map(|(_, l, g)| (*g, *l)).collect();
         let mut called: Vec<(InstId, Span)> = vec![];
         let mut shown: Vec<(Ty, Span)> = vec![];
@@ -863,7 +959,7 @@ impl Fx<'_> {
         let copies: Vec<(LocalId, u32)> = self.c.par_globals.iter().filter(|(s, ..)| *s == at).map(|(_, l, g)| (*l, *g)).collect();
         let group = |l: LocalId| copies.iter().find(|c| c.0 == l).map(|c| self.links.get(&c.1).copied().unwrap_or(c.1));
         let mut related: Vec<(LocalId, LocalId, Span)> = vec![];
-        for w in &written {
+        for w in written.iter().chain(&arrays) {
             for (l, sp) in &used {
                 let same = whole.find(*l as usize) == whole.find(*w as usize) || (group(*l).is_some() && group(*l) == group(*w));
                 if l != w && same {
@@ -873,7 +969,7 @@ impl Fx<'_> {
         }
         for (l, w, sp) in related {
             let t = self.c.t.sh(body.locals[w as usize].ty);
-            if self.reach_types(body.locals[l as usize].ty).is_none_or(|ts| ts.contains(&t)) {
+            if self.reach_types(body.locals[l as usize].ty).is_none_or(|ts| ts.contains(&t)) || arrays.contains(&w) {
                 return race(format!("'{}' may lead to", body.locals[l as usize].name), &body.locals[w as usize].name, sp);
             }
         }
@@ -911,6 +1007,45 @@ impl Fx<'_> {
         Ok(())
     }
 
+    /// Arrays of the module gpu from outside of which the loop writes elements. Every round may use only those that have the loop variable at one and the same place of their index,
+    /// in writing and in reading.
+    fn array_reads(&mut self, b: &[TS], var: LocalId, inner: LocalId, at: Span) -> Res<BTreeSet<LocalId>> {
+        let whose = |p: &TE| match card_element(p) {
+            Some((TE { k: TX::Local(l), .. }, _)) if *l < inner => Some(*l),
+            _ => None,
+        };
+        let mut written = BTreeSet::new();
+        walk::deep(b, &mut |_| {}, &mut |s| if let SX::Set(p, _) | SX::Aug(p, ..) = &s.k { written.extend(whose(p)); });
+        if written.is_empty() {
+            return Ok(written);
+        }
+        let (mut places, mut uses): (HashMap<LocalId, u32>, HashMap<LocalId, (Vec<Span>, usize)>) = Default::default();
+        let c = &*self.c;
+        walk::deep(b, &mut |e| {
+            match &e.k {
+                TX::Local(l) if written.contains(l) => uses.entry(*l).or_default().0.push(e.sp),
+                TX::Index(..) => if let (Some(l), Some((_, k))) = (whose(e), card_element(e)) {
+                    *places.entry(l).or_insert(!0) &= places_of(k, var);
+                    let mut n = 0;
+                    walk::deep_expr(e, &mut |x| n += matches!(x.k, TX::Local(y) if y == l) as usize);
+                    uses.entry(l).or_default().1 += n;
+                },
+                // its length and its shape never change
+                TX::Field(x, ..) if !matches!(c.t.k(e.ty), TyK::File) => if let TX::Local(l) = x.k { uses.entry(l).or_default().1 += 1; },
+                TX::Call(i, a) if matches!(c.insts[*i as usize].def.name.as_str(), "__len__" | "size" | "ndim") => if let Some(TX::Local(l)) = a.first().map(|x| &x.k) { uses.entry(*l).or_default().1 += 1; },
+                _ => {}
+            }
+        }, &mut |_| {});
+        for l in &written {
+            let (all, fine) = &uses[l];
+            if all.len() > *fine || places.get(l).is_some_and(|p| *p == 0) {
+                return Err(Error::new(all[all.len() - 1], "data race: this array is written by other iterations of the parallel loop")
+                    .hint("read only elements that have the loop index at the same place, or write the results to a second array").note("the parallel loop is here", at));
+            }
+        }
+        Ok(written)
+    }
+
     // ---------------------------------------------------------------- abstract interpretation
 
     /// Types of the objects reachable from a value of type `t`; None when that cannot be told (function values).
@@ -923,11 +1058,13 @@ impl Fx<'_> {
                 continue;
             }
             match self.c.t.k(x).clone() {
-                TyK::Fn(..) | TyK::Iter(_) | TyK::Var(_) => return None,
+                TyK::Fn(..) | TyK::Iter(_) | TyK::Var(_) | TyK::Ptr => return None,
                 TyK::Item(i) => todo.extend(self.c.items[i as usize].captures.iter().map(|c| c.ty)),
                 TyK::Adt(..) => {
                     let Ok(ci) = self.c.class_inst(x) else { return None };
-                    todo.extend(self.c.class_insts[ci].fields.iter().map(|f| f.ty));
+                    // (addresses in objects of the library are those of constants: `_loc` of an exception)
+                    let std = self.of_library(x);
+                    todo.extend(self.c.class_insts[ci].fields.iter().enumerate().filter(|(k, f)| !(*k < std && matches!(self.c.t.k(f.ty), TyK::Ptr))).map(|(_, f)| f.ty));
                     todo.extend(self.c.class_insts[ci].variants.iter().flat_map(|v| v.1.iter().map(|f| f.1)));
                     // a value of this type may be any subclass
                     for u in self.c.class_insts.iter().map(|c| c.ty).collect::<Vec<_>>() {
@@ -1055,7 +1192,7 @@ impl Fx<'_> {
                     self.roots(v, &mut r);
                     r.into_iter().for_each(|r| cx.union(*l, r));
                 }
-                if matches!(cx.stores[*l as usize], Store::EnvCell(_)) {
+                if matches!(cx.stores[*l as usize], Store::EnvCell(_)) || !direct && matches!(cx.stores[*l as usize], Store::Env(_)) {
                     self.mutate(cx, ENV, None, "assigning a variable shared with other closures", sp);
                 }
                 if !direct {
@@ -1088,6 +1225,18 @@ impl Fx<'_> {
                         return self.mutate(cx, SHARED, None, &what, sp);
                     }
                 }
+                if let Some((a, at)) = card_element(p) {
+                    // an array of the module gpu: what changes is the array (see `element` in check/stmts.rs)
+                    self.expr(cx, at);
+                    let o = self.expr(cx, a);
+                    if cx.par.is_some_and(|(var, inner)| matches!(a.k, TX::Local(l) if l < inner) && own_place(at, var)) {
+                        return;
+                    }
+                    for ty in self.same_memory(a.ty) {
+                        self.mutate_at(cx, o.all(), a, Some(ty), "changing an array that other threads can see", sp); // (its memory: another array may have it, too)
+                    }
+                    return;
+                }
                 let b = match &p.k {
                     TX::Field(b, ..) | TX::Index(b, _) | TX::Unwrap(b, _) | TX::Cast(b, _) | TX::TupleGet(b, _) | TX::VariantField(b, ..) => b,
                     _ => return self.store_elsewhere(cx, p, v, direct, sp),
@@ -1116,6 +1265,20 @@ impl Fx<'_> {
                 }
             }
         }
+    }
+    /// What a C function that changes a value of this type changes: all that it leads to, or only the object itself and its type
+    fn written_by_c(&mut self, t: Ty) -> (bool, Option<Ty>) {
+        let t = if let TyK::Opt(x) = *self.c.t.k(t) { x } else { t };
+        match self.c.t.k(t).clone() {
+            TyK::File => (false, Some(t)),
+            TyK::List(x) if !self.mutable(x) => (false, Some(t)),
+            _ => (true, None),
+        }
+    }
+    /// The types whose values can have the memory of an array of this type: `reshape` gives the same numbers another shape.
+    fn same_memory(&mut self, t: Ty) -> Vec<Ty> {
+        let Some((d, _)) = self.c.adt(t) else { return vec![t] };
+        self.c.class_insts.iter().map(|c| c.ty).filter(|x| self.c.adt(*x).is_some_and(|(e, _)| e == d)).chain([t]).collect()
     }
     /// A store to a place that is not a part of an object or of a value. Only what is known to be a value of its own may be left out: whatever is not named
     /// here may be seen by others.
@@ -1204,6 +1367,12 @@ impl Fx<'_> {
                 self.block(cx, finally);
             }
             _ => {
+                if let (true, SX::ParFor { captures, .. }) = (self.strict, &s.k) {
+                    for l in captures {
+                        let o = cx.get(*l);
+                        self.mutate(cx, o.all(), None, "a parallel loop may write into it", s.sp);
+                    }
+                }
                 // The rounds store numbers in older objects, nothing else (see `parallel_loops`), and what a thread sends back is a copy in memory of
                 // its own (a parcel). Memory of the graphics card may stay tied to a list.
                 if matches!(&s.k, SX::ParFor { gpu, .. } if gpu.is_some() || cx.own_vars.is_some()) {
@@ -1349,6 +1518,7 @@ impl Fx<'_> {
             TX::Cmp(_, a, b) => {
                 let (x, y) = (self.expr(cx, a), self.expr(cx, b));
                 self.implicit(cx, a, x.or(y));
+                self.implicit(cx, b, x.or(y));
                 Origin::default()
             }
             TX::FStr(p) => {
@@ -1399,21 +1569,43 @@ impl Fx<'_> {
             }
             TX::CallExtern(i, a) => {
                 let os: Vec<Origin> = a.iter().map(|x| self.expr(cx, x)).collect();
-                let o = os.iter().fold(Origin::default(), |o, x| o.or(*x));
-                let name = self.c.externs[*i as usize].def.name.clone();
-                // (the C functions of the library are called cyb_..., cyx_... and so on. A few loops of the library itself, see `check`, give each iteration a piece of a list and
-                // call them for it; what these functions do counts for every loop of a program.)
-                if name.starts_with("cy") && !self.library {
+                let address = |f: &Self, t: Ty| matches!(f.c.t.k(t), TyK::Ptr);
+                let o = a.iter().zip(&os).filter(|(x, _)| !address(self, x.ty)).fold(Origin::default(), |o, (_, x)| o.or(*x));
+                if !self.c.for_threads(*i) {
+                    cx.sum.unguarded.get_or_insert((*i, sp));
+                }
+                // (A few loops of the library itself, see `check`, give each iteration a piece of a list and call C functions for it; what these do counts for every loop of a program.)
+                if !self.library {
                     for (k, x) in a.iter().enumerate() {
-                        if matches!(self.c.t.k(x.ty), TyK::List(_)) && c_changes(&name, k) {
-                            self.mutate_at(cx, os[k].own, x, Some(x.ty), "a function of the library changes a list that other threads can see", sp);
+                        let l = behind(x).unwrap_or(x);
+                        if self.mutable(l.ty) && self.c.c_changes(*i, k) {
+                            let (deep, ty) = self.written_by_c(l.ty);
+                            let what = match ty.or(matches!(self.c.t.k(l.ty), TyK::Ptr).then_some(l.ty)).map(|t| self.c.t.k(t)) {
+                                Some(TyK::File) => "the file has one position for all threads",
+                                Some(TyK::List(_) | TyK::Ptr) => "a C function changes a list that other threads can see",
+                                _ => "a C function changes something that other threads can see",
+                            };
+                            self.mutate_at(cx, if deep { os[k].all() } else { os[k].own }, l, ty, what, sp);
                         }
+                    }
+                    // it may call the functions that it gets
+                    for t in a.iter().flat_map(|x| self.functions_in(x.ty)).collect::<Vec<_>>() {
+                        if !cx.sum.fn_calls.iter().any(|x| x.0 == t) {
+                            cx.sum.fn_calls.push((t, sp));
+                        }
+                        self.mutate(cx, SHARED, None, "giving a function value to a C function (its effects are unknown)", sp);
                     }
                 }
                 if !self.is_kernel(*i) {
                     cx.sum.keeps |= o.all();
+                } else if self.strict {
+                    for x in a {
+                        let one = self.expr(cx, x);
+                        self.mutate(cx, one.all(), Some(x.ty), "a function of the library may write into it", sp);
+                    }
                 }
-                o
+                // (an address that it returns may be one that it got)
+                if address(self, e.ty) { os.iter().fold(Origin::default(), |o, x| o.or(*x)) } else { o }
             }
             TX::CallFn(f, a) => {
                 let known = self.values.as_ref().and_then(|v| v.get(&self.c.t.sh(f.ty)).cloned());
@@ -1438,6 +1630,13 @@ impl Fx<'_> {
                 }
                 // it may change its arguments; what else it changes shows in the summary of the function itself
                 let what = "calling a function value (its effects are unknown)";
+                if self.strict {
+                    for x in a {
+                        let o = self.expr(cx, x);
+                        self.mutate(cx, o.all(), Some(x.ty), what, sp);
+                    }
+                    types = Some(BTreeSet::new());
+                }
                 match types {
                     Some(v) => v.into_iter().for_each(|t| self.mutate(cx, SHARED, Some(t), what, sp)),
                     None => self.mutate(cx, SHARED, None, what, sp),
@@ -1502,6 +1701,7 @@ impl Fx<'_> {
                 self.store(cx, &a[0], None, true, sp);
                 Origin::default()
             }
+            TX::Op("list.ptr", a) => self.expr(cx, &a[0]), // whoever has the address has the list
             TX::Op(n, a) => {
                 let os: Vec<Origin> = a.iter().map(|x| self.expr(cx, x)).collect();
                 let all = os.iter().fold(Origin::default(), |x, y| x.or(*y));
@@ -1521,12 +1721,17 @@ impl Fx<'_> {
                 }
                 // the results of a parallel loop: parcels go into a list that the loop has made, and become new objects there. Sorting puts the
                 // elements into another order, in the memory where they are.
-                cx.sum.keeps |= if matches!(*n, "list.sort" | "list.sort_by" | "list.reverse") { 0 } else if mutator || *n == "par.collect" { os[0].own } else if regions::only_reads(n) || matches!(*n, "par.slots" | "par.store") { 0 } else { SHARED };
+                cx.sum.keeps |= if matches!(*n, "list.sort" | "list.sort_by" | "list.reverse") { 0 } else if mutator || *n == "par.collect" { os[0].own } else if regions::only_reads(n) || matches!(*n, "par.slots" | "par.store") || self.strict && unchanged::reads(n) { 0 } else { SHARED };
                 if mutator {
                     let what = format!("'{}' changes a {} that other threads can see", n.rsplit('.').next().unwrap(), n.split('.').next().unwrap());
                     self.mutate_at(cx, os[0].own, &a[0], Some(a[0].ty), &what, sp);
                     for x in 1..a.len() {
                         self.absorb(cx, &a[0], &a[x], os[x]);
+                    }
+                }
+                if self.strict && !mutator && !unchanged::reads(n) {
+                    for (k, x) in a.iter().enumerate() {
+                        self.mutate(cx, os[k].all(), Some(x.ty), "an operation that may change it", sp);
                     }
                 }
                 let takes_element = TAKES_ELEMENT.contains(n);
@@ -1563,6 +1768,29 @@ impl Fx<'_> {
 }
 
 /// For `xs[i]`, `xs[i].field...` with `xs` a local list (and struct elements): the variable and the index expression.
+/// The array and the index of `a[i]`, an element of an array of the module gpu
+fn card_element(p: &TE) -> Option<(&TE, &TE)> {
+    let TX::Index(xs, i) = &p.k else { return None };
+    match (&xs.k, &i.k) {
+        (TX::Call(_, whose), TX::Op("gpu.touch" | "gpu.look", _)) => Some((whose.first()?, i)),
+        _ => None,
+    }
+}
+/// Is the loop variable one of the numbers in the index of such an element? Then every round has its own.
+fn own_place(at: &TE, var: LocalId) -> bool {
+    places_of(at, var) != 0
+}
+/// At which places of this index the loop variable stands, a bit for each
+fn places_of(at: &TE, var: LocalId) -> u32 {
+    let TX::Op(_, v) = &at.k else { return 0 };
+    let is = |e: &TE| matches!(e.k, TX::Local(l) if l == var) as u32;
+    let Some(TX::Call(_, a)) = v.get(1).map(|x| &x.k) else { return 0 };
+    match a.get(1) {
+        Some(TE { k: TX::Tuple(t), .. }) => t.iter().enumerate().map(|(i, x)| is(x) << i).sum(),
+        Some(k) => is(k),
+        None => 0,
+    }
+}
 fn element_store<'a>(c: &Checker, e: &'a TE) -> Option<(LocalId, &'a TX)> {
     match &e.k {
         TX::Index(b, i) if matches!(c.t.k(b.ty), TyK::List(_)) => match &b.k {

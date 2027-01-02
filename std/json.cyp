@@ -23,10 +23,17 @@
 # Output is byte for byte what Python's json.dumps() prints for the same options.
 
 from bits import u64_at as _word_at, lowest as _lowest
-extern "bits.h" def cyb_text(s: str, k: int) -> u64
-extern "bits.h" def cyb_key(s: str) -> u64
-extern "bits.h" def cyb_key_mask(s: str) -> u64
-extern "bits.h" def cyb_append(b: list[u8], x: u64, n: int)
+extern "bits.h" def cyb_text(s: str, k: int) -> u64 threadsafe
+extern "bits.h" def cyb_key(s: str) -> u64 threadsafe
+extern "bits.h" def cyb_key_mask(s: str) -> u64 threadsafe
+extern "bits.h" def cyb_append(b: list[u8], x: u64, n: int) threadsafe changes b
+extern def cys_json_keyed() threadsafe
+extern def cys_json_has_keyed() -> bool threadsafe
+extern "bits.h" def cyb_deep() threadsafe  # raises a RuntimeError when only little of the stack is left
+extern "bits.h" def cyb_show_level() -> int threadsafe  # in how many containers whose text is being made are we?
+extern "bits.h" def cyb_show_list(xs: list[Value]) -> bool threadsafe  # False: the text of this list is being made already, so it holds itself
+extern "bits.h" def cyb_show_dict(d: dict[str, Value]) -> bool threadsafe
+extern "bits.h" def cyb_show_end() threadsafe
 from collections import Counter as _Counter, defaultdict as _defaultdict, OrderedDict as _OrderedDict
 
 class JSONDecodeError(ValueError):
@@ -94,6 +101,11 @@ enum Value:
         match self:
             case Bytes(b): return b
             case _: raise self._wrong("bytes")
+    # Where a value may be missing, null is None: `port: int? = doc["port"]`
+    def _maybe_bool(self) -> bool?: return None if self.is_null() else self.as_bool()
+    def _maybe_int(self) -> int?: return None if self.is_null() else self.as_int()
+    def _maybe_float(self) -> float?: return None if self.is_null() else self.as_float()
+    def _maybe_str(self) -> str?: return None if self.is_null() else self.as_str()
     # For the methods of str and list, which the compiler calls on the value inside: v["name"].upper(), v["tags"].append("x")
     def _text(self, method: str) -> str:
         match self:
@@ -165,6 +177,9 @@ enum Value:
         elif isinstance(key, Value):
             match key:
                 case Str(k): return self.as_obj()[k]
+                case _: pass
+            match self:
+                case Obj(d): raise key._no_key(d)
                 case _: return self[key.as_int()]
         elif isinstance(key, slice):
             a, step, n = key._places(len(self))
@@ -173,36 +188,91 @@ enum Value:
                 case Str(s): return Value.Str(s[a:a + n] if step == 1 else "".join([s[a + k * step] for k in range(n)]))
                 case Bytes(b): return Value.Bytes(b[a:a + n] if step == 1 else [b[a + k * step] for k in range(n)])
                 case _: raise self._wrong("an array")
+        elif isinstance(key, tuple):
+            match self:
+                case Obj(d): raise _missing(key, d)
+                case _: raise TypeError(f"{self._type_name()} indices must be integers or slices, not tuple")
         else:
             match self:
                 case Str(s): return Value.Str(s[key])
                 case Bytes(b): return Value.Int(int(b[key]))
+                case Obj(d): raise _missing(key, d)
                 case _: return self.as_list()[key]
     # v["key"] = x and v[index] = x, for anything that of() accepts
     def __setitem__(self, key, x):
         if isinstance(key, str): self.as_obj()[key] = of(x)
+        elif isinstance(key, Value):
+            match key:
+                case Str(k): self.as_obj()[k] = of(x)
+                case _: self.as_list()[key.as_int()] = of(x)
         else: self.as_list()[key] = of(x)
     def __delitem__(self, key):
         if isinstance(key, str): del self.as_obj()[key]
-        else: del self.as_list()[key]
+        elif isinstance(key, Value):
+            match key:
+                case Str(k):
+                    del self.as_obj()[k]
+                    return
+                case _: pass
+            match self:
+                case Obj(d): raise key._no_key(d)
+                case _: del self.as_list()[key.as_int()]
+        elif isinstance(key, slice): del self.as_list()[key]
+        else:
+            match self:
+                case Obj(d): raise _missing(key, d)
+                case _: del self.as_list()[key]
+    # What Python says about this value as a key that is not a text: an object has no such key, and a list has no hash.
+    # Only a document that the program wrote itself, {1: "a", "b": 2}, can have had a number for a key. It is a text there, too, and to say that it is missing would be wrong. In a
+    # program that has written none, every key was a text from the beginning.
+    def _no_key(self, d: dict[str, Value]) -> KeyError:
+        match self:
+            case List(_) | Obj(_): raise TypeError(f"unhashable type: '{self._type_name()}'")
+            case Int(_) | Float(_) | Bool(_) | Null:
+                for text in self._as_keys() if cys_json_has_keyed() else []:
+                    if text in d: raise TypeError(f"the keys of a document are texts: ask for {text!r}, not for the value {self}")
+            case _: pass
+        return KeyError(self)
+    # The texts of all keys that Python takes for the same one: 1, 1.0 and True are
+    def _as_keys(self) -> list[str]:
+        match self:
+            case Bool(b): return _equal_keys(1.0 if b else 0.0)
+            case Int(n): return [str(n)] + (_equal_keys(float(n)) if -9007199254740992 <= n <= 9007199254740992 else [])
+            case Float(x): return _equal_keys(x)
+            case Null: return ["null"]
+            case _: return [str(self)]
     # The value under a key, or None when it is missing or this is not an object:
     #     port = cfg.get("port")?.as_int() ?? 8080
-    def get(self, key: str, default=_Missing()):
+    def get(self, key, default=_Missing()):
         if isinstance(default, _Missing): return self._find(key)
         else:
             match self:
-                case Obj(d): return d.get(key) ?? of(default)
+                case Obj(_): return self._find(key) ?? of(default)
                 case _: raise self._wrong("an object")
-    def _find(self, key: str) -> Value?:
+    def _find(self, key) -> Value?:
         match self:
-            case Obj(d): return d.get(key)
+            case Obj(d):
+                if isinstance(key, str): return d.get(key)
+                else:
+                    if isinstance(key, Value):
+                        match key:
+                            case Str(k): return d.get(k)
+                            case _: pass
+                    _missing(key, d)
+                    return None
             case _: return None
     # A key of an object, or an element of an array
     def __contains__(self, x) -> bool:
         match self:
             case Obj(d):
                 if isinstance(x, str): return x in d
-                else: return False
+                elif isinstance(x, Value):
+                    match self._find(x):
+                        case None: return False
+                        case _: return True     # null is there, too
+                else:
+                    _missing(x, d)
+                    return False
             case List(xs): return of(x) in xs
             case Str(s): return of(x).as_str() in s
             case Bytes(b):
@@ -262,9 +332,16 @@ enum Value:
             case Obj(d):
                 if isinstance(key, _Missing): raise TypeError("pop expected at least 1 argument, got 0")
                 else:
-                    k = of(key).as_str()
-                    if k in d: return d.pop(k)
-                    if isinstance(default, _Missing): raise KeyError(k)
+                    if isinstance(key, tuple): pass
+                    else:
+                        match of(key):
+                            case Str(s):
+                                if s in d: return d.pop(s)
+                            case _:
+                                if len(d) > 0: _missing(key, d)     # Python does not ask an empty dict for the hash
+                    if isinstance(default, _Missing):
+                        if isinstance(key, tuple): raise KeyError(key)
+                        else: raise KeyError(of(key))
                     else: return of(default)
             case _: raise self._lacks("pop")
     def update(self, o):
@@ -279,7 +356,7 @@ enum Value:
     def append(self, x): self._items("append").append(of(x))
     def extend(self, more):
         xs = self._items("extend")
-        for x in of(more): xs.append(x)
+        for x in [e for e in of(more)]: xs.append(x)    # (it may be the same list)
     def insert(self, index: int, x): self._items("insert").insert(index, of(x))
     def remove(self, x): self._items("remove").remove(of(x))
     def reverse(self): self._items("reverse").reverse()
@@ -290,7 +367,7 @@ enum Value:
     def __iadd__(self, o) -> Value:
         match self:
             case List(xs):
-                for x in of(o): xs.append(x)
+                for x in [e for e in of(o)]: xs.append(x)
                 return self
             case _: return self + o
     def index(self, x) -> int:
@@ -359,7 +436,10 @@ enum Value:
             case Float(x): return Value.Float(abs(x))
             case Bool(b): return Value.Int(int(b))
             case _: raise TypeError(f"bad operand type for abs(): '{self._type_name()}'")
-    def __neg__(self) -> Value: return _calc(Value.Int(0), self, "-")
+    def __neg__(self) -> Value:
+        match self:
+            case Float(x): return Value.Float(-x)
+            case _: return _calc(Value.Int(0), self, "-")
     def __int__(self) -> int:
         match self:
             case Str(s): return int(s)
@@ -390,13 +470,13 @@ enum Value:
             case Int(a):
                 match o:
                     case Int(b): return a == b
-                    case Float(b): return float(a) == b
+                    case Float(b): return a == b
                     case Bool(b): return a == int(b)
                     case _: return False
             case Float(a):
                 match o:
                     case Float(b): return a == b
-                    case Int(b): return a == float(b)
+                    case Int(b): return a == b
                     case Bool(b): return a == float(b)
                     case _: return False
             case Str(a):
@@ -404,10 +484,12 @@ enum Value:
                     case Str(b): return a == b
                     case _: return False
             case List(a):
+                cyb_deep()
                 match o:
                     case List(b): return a == b
                     case _: return False
             case Obj(a):
+                cyb_deep()
                 match o:
                     case Obj(b): return a == b
                     case _: return False
@@ -436,9 +518,45 @@ enum Value:
             case Int(n): return repr(n)
             case Float(x): return repr(x)
             case Str(s): return repr(s)
-            case List(xs): return repr(xs)
-            case Obj(d): return repr(d)
+            case List(xs): return repr(xs) if cyb_show_level() < 32 else _shown(self)
+            case Obj(d): return repr(d) if cyb_show_level() < 32 else _shown(self)
             case Bytes(b): return repr(b)
+
+# The text of what is nested deeply. repr() makes a text of each container, which is copied as often as there are others around it: from here on there is only one.
+@noinline
+def _shown(v: Value) -> str:
+    out: list[u8] = []
+    _show(v, out)
+    return out.decode()
+def _show(v: Value, out: list[u8]):
+    match v:
+        case List(xs):
+            if not cyb_show_list(xs):
+                out += b"[...]"
+                return
+            out.append(91)
+            k = 0
+            for x in xs:
+                if k > 0: out += b", "
+                k = 1
+                _show(x, out)
+            out.append(93)
+            cyb_show_end()
+        case Obj(d):
+            if not cyb_show_dict(d):
+                out += b"{...}"
+                return
+            out.append(123)
+            k = 0
+            for name, x in d.items():
+                if k > 0: out += b", "
+                k = 1
+                out += repr(name).encode()
+                out += b": "
+                _show(x, out)
+            out.append(125)
+            cyb_show_end()
+        case _: out += repr(v).encode()
 
 struct _Missing: pass
 
@@ -512,6 +630,11 @@ def _ordered(a: Value, b: Value, op: int) -> bool:
         case Int(n):
             match b:
                 case Int(m): return _by(n, m, op)
+                case Float(m): return _by(n, m, op)
+                case _: pass
+        case Float(n):
+            match b:
+                case Int(m): return _by(n, m, op)
                 case _: pass
         case Bytes(c):
             match b:
@@ -520,6 +643,7 @@ def _ordered(a: Value, b: Value, op: int) -> bool:
         case List(xs):
             match b:
                 case List(ys):
+                    cyb_deep()
                     # the first elements that are not equal decide
                     for i in range(min(len(xs), len(ys))):
                         if not xs[i]._same(ys[i]): return _ordered(xs[i], ys[i], op)
@@ -559,7 +683,7 @@ def _of(x) -> Value:
     elif isinstance(x, str): return Value.Str(x)
     elif isinstance(x, list[u8]): return Value.Bytes(x)
     elif isinstance(x, (list, tuple)): return Value.List([of(e) for e in x])
-    elif isinstance(x, (dict, _Counter, _defaultdict, _OrderedDict)): return Value.Obj({_key(k): of(e) for k, e in x.items()})
+    elif isinstance(x, (dict, _Counter, _defaultdict, _OrderedDict)): return Value.Obj({_kept_key(k): of(e) for k, e in x.items()})
     else: return x.to_json()
 # The same with the fields of objects as dicts, for dataclasses.asdict() and vars()
 def _deep(x) -> Value: return Value.Null if x is None else _deep_of(x)
@@ -567,14 +691,37 @@ def _deep_of(x) -> Value:
     if isinstance(x, Value): return x
     elif isinstance(x, (bool, int, i8, i16, i32, u8, u16, u32, float, f32, str, list[u8])): return _of(x)
     elif isinstance(x, (list, tuple, set)): return Value.List([_deep(e) for e in x])
-    elif isinstance(x, (dict, _Counter, _defaultdict, _OrderedDict)): return Value.Obj({_key(k): _deep(e) for k, e in x.items()})
+    elif isinstance(x, (dict, _Counter, _defaultdict, _OrderedDict)): return Value.Obj({_kept_key(k): _deep(e) for k, e in x.items()})
     elif hasattr(x, "to_json"): return x.to_json()
     elif hasattr(x, "isoformat"): return Value.Str(str(x))
     else: return _of(__asdict(x))
-# Numbers and bools as keys become text, as in Python
+def _equal_keys(x: float) -> list[str]:
+    r = [_key(x)]
+    if abs(x) < 1e18 and x == float(int(x)): r.append(str(int(x)))
+    if x == 0.0: r += ["false", "0.0", "-0.0"]
+    if x == 1.0: r.append("true")
+    return r
+# The error for a key that is no text, or that is not there
+def _missing(key, d: dict[str, Value]) -> KeyError:
+    if isinstance(key, tuple): return KeyError(key)
+    else: return of(key)._no_key(d)
+# A key of a document that stays in the program, other than one that dumps() writes
+def _kept_key(k) -> str:
+    if isinstance(k, str): return k
+    else:
+        cys_json_keyed()
+        return _key(k)
+# Numbers, bools and None as keys become text, as in Python
 def _key(k) -> str:
+    if k is None: return "null"
+    else: return _key_of(k)
+def _key_of(k) -> str:
     if isinstance(k, str): return k
     elif isinstance(k, bool): return "true" if k else "false"
+    elif isinstance(k, (float, f32)): return "NaN" if k != k else "Infinity" if k == float("inf") else "-Infinity" if k == float("-inf") else str(k)
+    elif isinstance(k, tuple): raise TypeError("keys must be str, int, float, bool or None, not tuple")
+    elif hasattr(k, "_is_plain"): return _key(k.value)      # a member of an enum that is a number or a text itself
+    elif hasattr(k, "_is_member"): raise TypeError(f"keys must be str, int, float, bool or None, not {type(k)}")
     else: return str(k)
 
 # ---------------------------------------------------------------- parsing
@@ -1312,6 +1459,7 @@ class _Parser:
         return True
     def open(self, c: u8, what: str):
         if self.d[self.i] != c: raise self.fail("Expecting " + what, self.i)
+        cyb_deep()                      # a class can hold itself, so the reader goes as deep as the text
         self.i = self.skip(self.i + 1)
         self.start = c == 123
     # Is there an element number k in this list? The position is at it then, else behind the "]".
@@ -1539,7 +1687,7 @@ class _Writer:
     @inline
     def next(self, k: int, depth: int):
         if k > 0: self.raw(self.comma)
-        elif depth > 100000: raise ValueError("Circular reference detected, or nested more than 100000 deep")
+        elif depth > 1000: _far(depth)
         self.newline(depth + 1)
     def key(self, s: str, k: int, depth: int):
         self.next(k, depth)
@@ -1596,6 +1744,54 @@ class _Writer:
             k += 1
         self.close(125, k, depth)
 
+# The same for what dumps() writes, which has to say more
+def _key_in(w: _Writer, k) -> str:
+    if k is None: return "null"
+    else: return _key_some(w, k)
+def _key_some(w: _Writer, k) -> str:
+    if isinstance(k, (float, f32)):
+        if not w.nan and k - k != 0.0: raise ValueError(f"Out of range float values are not JSON compliant: {k}")
+        return _key(k)
+    elif hasattr(k, "_is_plain"): return _key_some(w, k.value)
+    else: return _key(k)
+# Python sorts the keys, and not the texts that become of them: 9 stands in front of 10
+def _put_sorted(w: _Writer, x, depth: int):
+    keys = [k for k in x if k is not None]
+    if keys and len(keys) < len(x): raise TypeError("'<' not supported between instances of 'NoneType' and the other keys")
+    w.out.append(123)
+    k = 0
+    for first in keys:              # what the keys are is known while compiling
+        if isinstance(first, (float, f32)):
+            pairs = [(a, b) for a, b in x.items() if a is not None]     # (nan is never found again)
+            pairs.sort(key=lambda p: p[0])
+            for name, e in pairs:
+                w.key(_key_in(w, name), k, depth)
+                _put(w, e, depth + 1)
+                k += 1
+        else:
+            if isinstance(first, (str, int, i8, i16, i32, u8, u16, u32, u64)): keys.sort()
+            elif hasattr(first, "_is_plain"):
+                if isinstance(first.value, int): keys.sort(key=lambda m: _whole(_key_in(w, m)))
+                elif isinstance(first.value, float): keys.sort(key=lambda m: _real(_key_in(w, m)))
+                else: keys.sort(key=lambda m: _key_in(w, m))
+            else: keys.sort(key=lambda m: _key_in(w, m))
+            for name in keys:
+                w.key(_key_in(w, name), k, depth)
+                _put(w, x[name], depth + 1)
+                k += 1
+        break
+    if not keys:
+        for _, e in x.items():
+            w.key("null", k, depth)
+            _put(w, e, depth + 1)
+            k += 1
+    w.close(125, k, depth)
+def _whole(s: str) -> int: return int(s)
+def _real(s: str) -> float: return float(s)
+
+def _far(depth: int):
+    cyb_deep()
+    if depth > 100000: raise ValueError("Circular reference detected, or nested more than 100000 deep")
 def _no_json(name: str) -> TypeError: return TypeError(f"Object of type {name} is not JSON serializable")
 # Writes a value of any type; what it is, is known while compiling
 def _put(w: _Writer, x, depth: int):
@@ -1617,12 +1813,12 @@ def _put_some(w: _Writer, x, depth: int):
             k += 1
         w.close(93, k, depth)
     elif isinstance(x, (dict, _Counter, _defaultdict, _OrderedDict)):
-        if w.sort: w.dict({_key(k): of(e) for k, e in x.items()}, depth)
+        if w.sort: _put_sorted(w, x, depth)
         else:
             w.out.append(123)
             k = 0
             for name, e in x.items():
-                w.key(_key(name), k, depth)
+                w.key(_key_in(w, name), k, depth)
                 _put(w, e, depth + 1)
                 k += 1
             w.close(125, k, depth)

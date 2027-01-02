@@ -309,7 +309,7 @@ impl Closing {
         tparams.insert(format!("$closes {ks:?}"), INT); // functions with the same types are one in the C code
         let new = Inst {
             def: x.def.clone(), module: x.module, self_ty: x.self_ty, item: x.item, tparams, params: x.params.clone(), ret: x.ret, done: true, body: Body::default(), is_gen: x.is_gen,
-            name: x.name.clone(), ret_used: x.ret_used, from: x.from, raises: x.raises, known: x.known.clone(),
+            name: x.name.clone(), ret_used: x.ret_used, from: x.from, raises: x.raises, known: x.known.clone(), asked: vec![], blind: x.blind, seen_as: x.seen_as.clone(),
         };
         c.insts.push(new);
         let v = c.insts.len() as InstId - 1;

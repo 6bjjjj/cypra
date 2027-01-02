@@ -37,8 +37,8 @@ def _some_columns[T](x: list[T], p: int, cs: int, y: list[T], q: int, t: int, n:
 
 # The kernel for matrix products (runtime/blas.c) uses the caches, the widest vectors of the processor and, for large products, all cores.
 # Loops written out would call it, too, but without fused operations, because their results are defined to the last bit.
-extern "cypra.h" def cy_gemm_lists_f64(x: ptr, xn: int, x0: int, xr: int, a: ptr, an: int, a0: int, ar: int, ak: int, y: ptr, yn: int, y0: int, yk: int, rows: int, inner: int, cols: int)
-extern "cypra.h" def cy_gemm_lists_f32(x: ptr, xn: int, x0: int, xr: int, a: ptr, an: int, a0: int, ar: int, ak: int, y: ptr, yn: int, y0: int, yk: int, rows: int, inner: int, cols: int)
+extern "cypra.h" def cy_gemm_lists_f64(x: ptr, xn: int, x0: int, xr: int, a: ptr, an: int, a0: int, ar: int, ak: int, y: ptr, yn: int, y0: int, yk: int, rows: int, inner: int, cols: int) threadsafe changes x
+extern "cypra.h" def cy_gemm_lists_f32(x: ptr, xn: int, x0: int, xr: int, a: ptr, an: int, a0: int, ar: int, ak: int, y: ptr, yn: int, y0: int, yk: int, rows: int, inner: int, cols: int) threadsafe changes x
 # out += x @ y, all three by rows; out must not overlap the others
 def _add_plain[T](out: list[T], o: int, od: int, x: list[T], p: int, rs: int, cs: int, y: list[T], q: int, rt: int, n: int, depth: int, m: int):
     if isinstance(out, list[float]): cy_gemm_lists_f64(out, len(out), o, od, x, len(x), p, rs, cs, y, len(y), q, rt, n, depth, m)

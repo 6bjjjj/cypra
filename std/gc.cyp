@@ -2,7 +2,7 @@
 #     import gc
 #     gc.collect()
 
-extern def cy_gc_collect()
+extern def cy_gc_collect() threadsafe
 _on = [True]
 def collect(generation: int = 2) -> int:
     cy_gc_collect()

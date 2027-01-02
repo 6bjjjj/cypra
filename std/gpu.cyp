@@ -22,16 +22,16 @@
 from glm import vec2, vec3, vec4
 
 import bits
-extern "gpu.h" def cyg_new(n: int, size: int, zero: bool) -> File
-extern "gpu.h" def cyg_fresh(n: int, size: int) -> File
-extern "gpu.h" def cyg_blank(n: int, size: int) -> File
-extern "gpu.h" def cyg_same(a: File, b: File) -> bool
-extern "gpu.h" def cyg_tell(m: File, i: int, x: u64)
-extern "gpu.h" def cyg_told(m: File, i: int) -> u64
-extern "gpu.h" def cyg_get(m: File, xs: ptr, bytes: int)
-extern "gpu.h" def cyg_put(m: File, xs: ptr, bytes: int)
+extern "gpu.h" def cyg_new(n: int, size: int, zero: bool) -> File threadsafe
+extern "gpu.h" def cyg_fresh(n: int, size: int) -> File threadsafe
+extern "gpu.h" def cyg_blank(n: int, size: int) -> File threadsafe
+extern "gpu.h" def cyg_same(a: File, b: File) -> bool threadsafe
+extern "gpu.h" def cyg_tell(m: File, i: int, x: u64) threadsafe
+extern "gpu.h" def cyg_told(m: File, i: int) -> u64 threadsafe
+extern "gpu.h" def cyg_get(m: File, xs: ptr, bytes: int) threadsafe changes xs
+extern "gpu.h" def cyg_put(m: File, xs: ptr, bytes: int) threadsafe changes m
 extern "gpu.h" def cyg_name(m: File) -> int
-extern "gpu.h" def cyg_look(m: File)
+extern "gpu.h" def cyg_look(m: File) threadsafe
 extern "gpu.h" def cyg_bind(m: File, slot: int)
 extern "gpu.h" def cyg_sync()
 extern "gpu.h" def cyg_available() -> bool
@@ -41,8 +41,8 @@ extern "gpu.h" def cyg_number(what: int) -> float
 extern "gpu.h" def cyg_all(on: bool) -> bool
 extern "gpu.h" def cyg_processor() -> str
 extern "gpu.h" def cyg_longs() -> bool
-extern "gpu.h" def cyg_teams() -> bool
-extern "gpu.h" def cyg_shares(bytes: int) -> bool
+extern "gpu.h" def cyg_teams() -> bool threadsafe
+extern "gpu.h" def cyg_shares(bytes: int) -> bool threadsafe
 extern "gpu.h" def cyg_kept(what: int) -> float
 extern "gpu.h" def cyg_kept_is(what: int, v: float)
 extern "gpu.h" def cyg_clock() -> float
@@ -926,34 +926,34 @@ def _mix(x: u32) -> u32:
 
 # Functions of mathematics that stay in f32 when their argument is one, and work on whole arrays, too; those of the module math always calculate with 64 bits, which is slow on the
 # card. Outside of their domain they give nan or inf instead of raising.
-extern "gpu.h" def sinf(x: f32) -> f32
-extern "gpu.h" def cosf(x: f32) -> f32
-extern "gpu.h" def tanf(x: f32) -> f32
-extern "gpu.h" def asinf(x: f32) -> f32
-extern "gpu.h" def acosf(x: f32) -> f32
-extern "gpu.h" def atanf(x: f32) -> f32
-extern "gpu.h" def atan2f(y: f32, x: f32) -> f32
-extern "gpu.h" def expf(x: f32) -> f32
-extern "gpu.h" def logf(x: f32) -> f32
-extern "gpu.h" def log2f(x: f32) -> f32
-extern "gpu.h" def powf(x: f32, y: f32) -> f32
-extern "gpu.h" def tanhf(x: f32) -> f32
-extern "gpu.h" def __builtin_sqrtf(x: f32) -> f32
-extern "gpu.h" def __builtin_floorf(x: f32) -> f32
-extern "gpu.h" def __builtin_sin(x: float) -> float
-extern "gpu.h" def __builtin_cos(x: float) -> float
-extern "gpu.h" def __builtin_tan(x: float) -> float
-extern "gpu.h" def __builtin_asin(x: float) -> float
-extern "gpu.h" def __builtin_acos(x: float) -> float
-extern "gpu.h" def __builtin_atan(x: float) -> float
-extern "gpu.h" def __builtin_atan2(y: float, x: float) -> float
-extern "gpu.h" def __builtin_exp(x: float) -> float
-extern "gpu.h" def __builtin_log(x: float) -> float
-extern "gpu.h" def __builtin_log2(x: float) -> float
-extern "gpu.h" def __builtin_pow(x: float, y: float) -> float
-extern "gpu.h" def __builtin_tanh(x: float) -> float
-extern "gpu.h" def __builtin_sqrt(x: float) -> float
-extern "gpu.h" def __builtin_floor(x: float) -> float
+extern "gpu.h" def sinf(x: f32) -> f32 threadsafe
+extern "gpu.h" def cosf(x: f32) -> f32 threadsafe
+extern "gpu.h" def tanf(x: f32) -> f32 threadsafe
+extern "gpu.h" def asinf(x: f32) -> f32 threadsafe
+extern "gpu.h" def acosf(x: f32) -> f32 threadsafe
+extern "gpu.h" def atanf(x: f32) -> f32 threadsafe
+extern "gpu.h" def atan2f(y: f32, x: f32) -> f32 threadsafe
+extern "gpu.h" def expf(x: f32) -> f32 threadsafe
+extern "gpu.h" def logf(x: f32) -> f32 threadsafe
+extern "gpu.h" def log2f(x: f32) -> f32 threadsafe
+extern "gpu.h" def powf(x: f32, y: f32) -> f32 threadsafe
+extern "gpu.h" def tanhf(x: f32) -> f32 threadsafe
+extern "gpu.h" def __builtin_sqrtf(x: f32) -> f32 threadsafe
+extern "gpu.h" def __builtin_floorf(x: f32) -> f32 threadsafe
+extern "gpu.h" def __builtin_sin(x: float) -> float threadsafe
+extern "gpu.h" def __builtin_cos(x: float) -> float threadsafe
+extern "gpu.h" def __builtin_tan(x: float) -> float threadsafe
+extern "gpu.h" def __builtin_asin(x: float) -> float threadsafe
+extern "gpu.h" def __builtin_acos(x: float) -> float threadsafe
+extern "gpu.h" def __builtin_atan(x: float) -> float threadsafe
+extern "gpu.h" def __builtin_atan2(y: float, x: float) -> float threadsafe
+extern "gpu.h" def __builtin_exp(x: float) -> float threadsafe
+extern "gpu.h" def __builtin_log(x: float) -> float threadsafe
+extern "gpu.h" def __builtin_log2(x: float) -> float threadsafe
+extern "gpu.h" def __builtin_pow(x: float, y: float) -> float threadsafe
+extern "gpu.h" def __builtin_tanh(x: float) -> float threadsafe
+extern "gpu.h" def __builtin_sqrt(x: float) -> float threadsafe
+extern "gpu.h" def __builtin_floor(x: float) -> float threadsafe
 @inline
 def sin(x):
     if isinstance(x, f32): return sinf(x)
@@ -1060,16 +1060,16 @@ def mesh(ctx, prog, corners, index=None):
     if index is None: return ctx.vertex_array(prog, [(b, fmt, names)], skip_errors=True)
     else: return ctx.vertex_array(prog, [(b, fmt, names)], index_buffer=ctx.buffer(index), index_element_size=__itemsize(index), skip_errors=True)
 
-extern "gpu.h" def cyg_discard()
-extern "gpu.h" def cyg_dfdx(x: f32) -> f32
-extern "gpu.h" def cyg_dfdy(x: f32) -> f32
-extern "gpu.h" def cyg_fwidth(x: f32) -> f32
-extern "gpu.h" def cyg_vertex() -> int
-extern "gpu.h" def cyg_instance() -> int
-extern "gpu.h" def cyg_drawing() -> int
-extern "gpu.h" def cyg_front() -> bool
-extern "gpu.h" def cyg_pixel_x() -> f32
-extern "gpu.h" def cyg_pixel_y() -> f32
+extern "gpu.h" def cyg_discard() threadsafe
+extern "gpu.h" def cyg_dfdx(x: f32) -> f32 threadsafe
+extern "gpu.h" def cyg_dfdy(x: f32) -> f32 threadsafe
+extern "gpu.h" def cyg_fwidth(x: f32) -> f32 threadsafe
+extern "gpu.h" def cyg_vertex() -> int threadsafe
+extern "gpu.h" def cyg_instance() -> int threadsafe
+extern "gpu.h" def cyg_drawing() -> int threadsafe
+extern "gpu.h" def cyg_front() -> bool threadsafe
+extern "gpu.h" def cyg_pixel_x() -> f32 threadsafe
+extern "gpu.h" def cyg_pixel_y() -> f32 threadsafe
 
 # In @vertex functions: the number of the corner, of the instance, and of the drawing command
 def vertex_id() -> int: return cyg_vertex()

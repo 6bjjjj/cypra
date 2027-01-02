@@ -55,7 +55,7 @@ static CY_COLD bool cygl_extension(const char* name) {
   for (i32 i = 0; i < n; i++) { const char* x = gl.GetStringi(0x1F03, (u32)i); if (x && !strcmp(x + 3, name)) return true; }
   return false;
 }
-static CY_COLD i32 cyold_most(void) { const char* e = getenv("CYPRA_GL_MOST"); return e && *e ? atoi(e) : 0; }
+static CY_COLD i32 cyold_most(void) { const char* e = cy_getenv("CYPRA_GL_MOST"); return e && *e ? atoi(e) : 0; }
 /* Is this part there: since a version, or as an extension? */
 static CY_COLD bool cygl_offers(i32 version, const char* extension) {
   if (cyold.version >= version) return true;

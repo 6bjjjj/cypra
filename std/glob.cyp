@@ -9,10 +9,10 @@
 
 import os.path as path
 
-extern def cys_platform() -> str
-extern def cys_exists(path: str) -> bool
-extern def cys_isdir(path: str) -> bool
-extern def cys_listdir(path: str) -> list[str]
+extern def cys_platform() -> str threadsafe
+extern def cys_exists(path: str) -> bool threadsafe
+extern def cys_isdir(path: str) -> bool threadsafe
+extern def cys_listdir(path: str) -> list[str] threadsafe
 
 _WIN = cys_platform() == "windows"
 _SEPS = "\\/" if _WIN else "/"

@@ -29,6 +29,11 @@ static inline void cyb_append(void* b, u64 x, i64 n) {
   memcpy(l->data + len, &x, 8);
   CY_SET_LEN(l, len + n);
 }
+static inline void cyb_deep(void) { cy_deep(); }
+static inline i64 cyb_show_level(void) { return cy_th.show_depth; }
+static inline bool cyb_show_list(const void* l) { return cy_show_enter(l); }
+static inline bool cyb_show_dict(const void* d) { return cy_show_enter(d); }
+static inline void cyb_show_end(void) { cy_th.show_depth--; }
 static inline i64 cyb_low(u64 x) { return x ? __builtin_ctzll(x) : 64; }
 static inline i64 cyb_high(u64 x) { return x ? 63 - __builtin_clzll(x) : -1; }
 static inline u64 cyb_mul_high(u64 a, u64 b) { return (u64)((unsigned __int128)a * b >> 64); }

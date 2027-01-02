@@ -19,21 +19,21 @@
 
 from json import Value as _Value, of as _of
 
-extern def cys_spawn(argv: list[str], how_in: int, how_out: int, how_err: int, cwd: str?, env: list[str]?) -> int
-extern def cys_spawn_file(h: int, which: int) -> File
-extern def cys_spawn_wait(h: int, seconds: float) -> bool
-extern def cys_spawn_talk(h: int, input: list[u8]?, seconds: float) -> bool
-extern def cys_spawn_got(h: int, err: bool) -> list[u8]
-extern def cys_spawn_code(h: int) -> int
-extern def cys_spawn_pid(h: int) -> int
-extern def cys_spawn_kill(h: int, force: bool)
-extern def cys_spawn_free(h: int)
-extern def cys_own(h: int) -> File
-extern def cys_platform() -> str
-extern def cys_getenv(name: str) -> str?
-extern def cys_setenv(name: str, value: str?)
-extern def cys_environ() -> list[str]
-extern def cys_random_u64() -> int
+extern def cys_spawn(argv: list[str], how_in: int, how_out: int, how_err: int, cwd: str?, env: list[str]?) -> int threadsafe
+extern def cys_spawn_file(h: int, which: int) -> File threadsafe
+extern def cys_spawn_wait(h: int, seconds: float) -> bool threadsafe
+extern def cys_spawn_talk(h: int, input: list[u8]?, seconds: float) -> bool threadsafe
+extern def cys_spawn_got(h: int, err: bool) -> list[u8] threadsafe
+extern def cys_spawn_code(h: int) -> int threadsafe
+extern def cys_spawn_pid(h: int) -> int threadsafe
+extern def cys_spawn_kill(h: int, force: bool) threadsafe
+extern def cys_spawn_free(h: int) threadsafe
+extern def cys_own(h: int) -> File threadsafe
+extern def cys_platform() -> str threadsafe
+extern def cys_getenv(name: str) -> str? threadsafe
+extern def cys_setenv(name: str, value: str?) threadsafe
+extern def cys_environ() -> list[str] threadsafe
+extern def cys_random_u64() -> int threadsafe
 _WINDOWS = cys_platform() == "windows"
 
 PIPE = -1

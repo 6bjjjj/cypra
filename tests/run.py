@@ -76,7 +76,7 @@ def difference(want, got):
         w, g = ([l for l in x if not l.startswith(("called from ", "hint: run it with --debug"))] for x in (w, g))
     for i in range(max(len(w), len(g))):
         a, b = (w[i] if i < len(w) else "<end>"), (g[i] if i < len(g) else "<end>")
-        if a != b: return f"line {i + 1}\n      expected: {a[:200]}\n      got:      {b[:200]}"
+        if a != b: return f"line {i + 1}\n      expected: {a[:200]}\n      got:      {b[:200]}" + "".join(f"\n                {l[:200]}" for l in g[1:7] if i == 0) # (why it ended like this)
 
 # name: file in tests/rt, flags, sources of the runtime, arguments. The first lines of the files say more.
 SMALL = ["-DMAIN_HEAP=((u64)64<<20)", "-DTHREAD_HEAP=((u64)64<<20)", "-DMARK_STACK_ENTRIES(n)=16384"]

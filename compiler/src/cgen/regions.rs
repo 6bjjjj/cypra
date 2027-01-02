@@ -35,7 +35,7 @@ impl Gen<'_> {
                 format!("&r{r}.r, NULL, CY_NCLASSES + BG_BARE")
             }
         };
-        writeln!(o, "static CySite s{r}; const bool in{r} = cy_region_wanted(&s{r}); if (in{r}) {{ if (s{r}.used) cy_region_ready(); cy_region_enter({args}, &s{r}); }}").unwrap();
+        writeln!(o, "static CySite s{r}; const bool in{r} = cy_region_wanted(&s{r}); if (in{r}) {{ if (cy_region_used(&s{r})) cy_region_ready(); cy_region_enter({args}, &s{r}); }}").unwrap();
         Some(format!("if (in{r}) {{ {drops}cy_region_leave({args}, &s{r}); }}\n"))
     }
 

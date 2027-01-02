@@ -1,6 +1,6 @@
 import net
 
-extern def cys_sleep(seconds: float)
+extern def cys_sleep(seconds: float) threadsafe
 
 def fails(f: fn() -> None) -> str:
     try: f()

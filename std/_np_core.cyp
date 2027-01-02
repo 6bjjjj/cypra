@@ -10,7 +10,7 @@ from _np_matrix import matrix_vector, matrix_product, product_list
 import _np_format as fmt
 import _files
 
-extern "string.h" def memcpy(to: ptr, from_: ptr, n: int) -> ptr
+extern "string.h" def memcpy(to: ptr, from_: ptr, n: int) -> ptr threadsafe changes to
 extern "math.h" def __builtin_ceil(x: float) -> float
 extern "math.h" def __builtin_rint(x: float) -> float
 extern "math.h" def __builtin_pow(x: float, y: float) -> float

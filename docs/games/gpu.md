@@ -43,6 +43,9 @@ Two iterations must not touch the same element if one of them writes it. The com
 Conditions that depend on the numbers of the program (`w >= x`) are tested before the loop starts; if they do not hold, the loop runs on the processor, one iteration after the other.
 What cannot be proven, for example a permutation, needs `@gpu(races=True)`.
 
+An ordinary `parallel for`, outside of these functions, runs on the processor and follows the rules of lists. It may write `a[i]` or `a[y, x]` when its variable is one of the indices, and read
+elements of that array only with the variable at the same place; anything else is a compile error. When two arrays have the same memory, or the loop begins below 0, it runs in order and says so.
+
 ### Arrays
 
 An array is memory that **both sides see**. Calls copy nothing and do not wait; ordinary code that looks at an element waits until the card is done with it.

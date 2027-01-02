@@ -383,7 +383,6 @@ impl<'a> Lexer<'a> {
             'n' => out.push('\n'),
             't' => out.push('\t'),
             'r' => out.push('\r'),
-            '0' => out.push('\0'),
             'a' => out.push('\x07'),
             'b' => out.push('\x08'),
             'f' => out.push('\x0c'),
@@ -401,6 +400,19 @@ impl<'a> Lexer<'a> {
             'u' | 'U' if !bytes => {
                 let v = hex(self, if c == 'u' { 4 } else { 8 })?;
                 out.push(char::from_u32(v).ok_or_else(|| Error::new(at, "not a valid Unicode code point"))?);
+            }
+            // one to three octal digits, "\033[1m"
+            '0'..='7' => {
+                let mut v = c.to_digit(8).unwrap();
+                for _ in 0..2 {
+                    let Some(d) = self.peek(0).to_digit(8) else { break };
+                    self.bump();
+                    v = v * 8 + d;
+                }
+                if bytes && v > 255 {
+                    return Err(Error::new(at, format!("'\\{v:o}' is no byte: the largest one is '\\377'")));
+                }
+                out.push(char::from_u32(v).unwrap());
             }
             _ => {
                 return Err(Error::new(at, format!("unknown escape '\\{c}'")).hint("write '\\\\' for a backslash, or use r\"...\""))

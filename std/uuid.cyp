@@ -9,8 +9,8 @@
 
 import hashlib
 
-extern def cys_random_u64() -> int
-extern def cys_time_now() -> float
+extern def cys_random_u64() -> int threadsafe
+extern def cys_time_now() -> float threadsafe
 
 struct UUID:
     hi: u64

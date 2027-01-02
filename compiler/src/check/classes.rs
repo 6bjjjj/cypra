@@ -100,8 +100,9 @@ impl Checker {
             if shared.contains(&(c, f.name.clone())) {
                 continue;
             }
-            if fields.iter().any(|x: &FieldInfo| x.name == f.name) {
-                if let Some(x) = fields.iter_mut().find(|x| x.name == f.name) {
+            let fresh = self.fresh_message(c, &fields, &f.name);
+            if !fresh && fields.iter().any(|x: &FieldInfo| x.name == f.name) {
+                if let Some(x) = fields.iter_mut().rev().find(|x| x.name == f.name) {
                     if f.default.is_some() {
                         x.default = f.default.clone(); // a subclass may change an inherited default
                         x.module = module;
@@ -133,7 +134,7 @@ impl Checker {
                     None => self.t.var(f.span, "field"),
                 },
             };
-            fields.push(FieldInfo { name: f.name.clone(), ty, default: f.default.clone(), module, late: false, span: f.span, declared: true, fixed: f.ty.is_some(), opts: f.opts });
+            fields.push(FieldInfo { name: f.name.clone(), ty, default: f.default.clone(), module, late: false, span: f.span, declared: true, fixed: f.ty.is_some(), opts: if fresh { FieldOpts { init: false, ..f.opts } } else { f.opts } });
         }
         let init = def.methods.iter().find(|m| m.name == "__init__").cloned();
         if let Some(init) = &init {
@@ -190,7 +191,7 @@ impl Checker {
         });
         self.insts.push(Inst {
             def, module, self_ty: None, item: None, tparams: HashMap::new(), params: vec![], ret: UNIT, done: true, body: Body::default(),
-            is_gen: false, name: "<default>".into(), ret_used: false, from: None, raises: false, known: vec![],
+            is_gen: false, name: "<default>".into(), ret_used: false, from: None, raises: false, known: vec![], asked: vec![], blind: false, seen_as: String::new(),
         });
         self.insts.len() as InstId - 1
     }
@@ -306,9 +307,10 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
         // those of the base class; what the class declares in its body has a type already
         let inherited: HashSet<String> = fields.iter().filter(|f| !f.declared).map(|f| f.name.clone()).collect();
         for (n, ty, v, sp) in found {
+            let fresh = self.fresh_message(class_id, fields, &n);
             if let Some(t) = &ty {
                 let t = self.resolve_type(t, module, env)?;
-                match fields.iter_mut().find(|f| f.name == n) {
+                match fields.iter_mut().rev().find(|f| f.name == n && !fresh) {
                     Some(f) if f.declared => {}
                     // The base class and its methods use the same field of the same object. So the annotation says what type it has there, too, when
                     // that is still open; and when the base class stores something else, the values decide, as without an annotation.
@@ -327,7 +329,7 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
                 }
                 continue;
             }
-            if fields.iter().any(|f| f.name == n) {
+            if !fresh && fields.iter().any(|f| f.name == n) {
                 continue;
             }
             let from_param = match v.as_ref().map(|v| &v.kind) {
@@ -352,6 +354,29 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
             fields.push(FieldInfo { name: n, ty: t, default: None, module, late: false, span: sp, declared: false, fixed: false, opts: FieldOpts::default() });
         }
         Ok(())
+    }
+
+    /// The text of an exception is its first field, `message`. In Python an attribute of that name is another thing: `class ApiError(Exception)` with
+    /// `super().__init__(f"{code}: {text}")` and `self.message = text` has both. So has a class of a .py file that says what its text is; when it does not call the
+    /// __init__ above, what it stores there serves as the text.
+    pub fn own_message(&self, c: u32) -> bool {
+        if c == u32::MAX || !self.from_python(self.classes[c as usize].module) || !self.derives(c, self.prelude_class("BaseException")) { return false }
+        let def = self.class_def(c);
+        if def.fields.iter().any(|f| f.name == "message") { return true }
+        let stores = |m: &FuncDef| {
+            let mut hit = false;
+            if let Some(me) = m.params.first().map(|p| &p.name) {
+                late::stored_attrs(m.body.as_deref().unwrap_or(&[]), &mut |b, x, _, _| hit |= x == "message" && matches!(&b.kind, EK::Name(n) if n == me));
+            }
+            hit
+        };
+        if !def.methods.iter().any(|m| stores(m)) { return false }
+        let Some(init) = def.methods.iter().find(|m| m.name == "__init__").filter(|m| stores(m)) else { return true };
+        init.body.iter().flatten().any(|s| syntax::calls_init(s))
+    }
+    /// Does class `c` need a field `message` that it has not got yet?
+    pub fn fresh_message(&self, c: u32, fields: &[FieldInfo], n: &str) -> bool {
+        n == "message" && fields.iter().rev().find(|f| f.name == n).is_some_and(|f| self.modules[f.module].is_std) && self.own_message(c)
     }
 
     /// At the end of `__init__`: every field must have a value.
@@ -934,7 +959,7 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
     }
     /// A number, bool or text, and bytes, which stay the same object: what a json.Value can take over without anybody noticing. (Another list or a dict would become
     /// a second object: json.of(xs) says so.)
-    fn plain_value(&self, t: Ty) -> bool {
+    pub(super) fn plain_value(&self, t: Ty) -> bool {
         self.t.is_int_lit(t) || matches!(self.t.k(t), TyK::List(x) if self.t.sh(*x) == U8) || matches!(self.t.k(t), TyK::Str | TyK::Bool | TyK::F64 | TyK::F32) || matches!(self.t.k(t), TyK::Int(k) if k.fits_in(IntK::I64))
     }
     /// A plain value or None where a json.Value is expected: `row.append(5)`, `data["n"] or 1`
@@ -952,6 +977,35 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
 
     /// Implicit conversion; gives the expression back when there is none.
     pub fn convert(&mut self, fx: Option<&Fx>, e: TE, to: Ty) -> Res<Result<TE, TE>> {
+        let store = self.before_store(e.ty, to);
+        let r = self.convert_to(fx, e, to)?;
+        self.after_store(store, r.is_ok());
+        Ok(r)
+    }
+    /// The same for a variable: it may be the x of `for x in xs`, and what it gets now is no element of xs.
+    pub fn convert_variable(&mut self, fx: &Fx, e: TE, to: Ty) -> Res<Result<TE, TE>> {
+        let outer = std::mem::replace(&mut self.loosely, matches!(self.t.top(to), TyK::Var(_)));
+        let r = self.convert(Some(fx), e, to);
+        self.loosely = outer;
+        r
+    }
+    pub fn coerce_variable(&mut self, fx: &Fx, e: TE, to: Ty, what: &str) -> Res<TE> {
+        if matches!(self.t.top(to), TyK::Var(_)) { self.coerce_use(fx, e, to, what) } else { self.coerce(fx, e, to, what) }
+    }
+    /// The same for a value that is only compared, or looked for: nothing is stored.
+    pub fn convert_use(&mut self, fx: &Fx, e: TE, to: Ty) -> Res<Result<TE, TE>> {
+        let outer = std::mem::replace(&mut self.loosely, true);
+        let r = self.convert(Some(fx), e, to);
+        self.loosely = outer;
+        r
+    }
+    pub fn coerce_use(&mut self, fx: &Fx, e: TE, to: Ty, what: &str) -> Res<TE> {
+        let outer = std::mem::replace(&mut self.loosely, true);
+        let r = self.coerce(fx, e, to, what);
+        self.loosely = outer;
+        r
+    }
+    fn convert_to(&mut self, fx: Option<&Fx>, e: TE, to: Ty) -> Res<Result<TE, TE>> {
         let (from, to) = (self.t.sh(e.ty), self.t.sh(to));
         if from == to {
             return Ok(Ok(e));
@@ -1085,6 +1139,19 @@ pub fn init_params(&mut self, init: &Rc<FuncDef>, module: ModId, env: &HashMap<S
                 if self.adt(a).is_some() && self.is_sub(a, b)? {
                     return ok(te(TX::Cast(bx(e), false), to, sp));
                 }
+            }
+            // `port: int? = doc["port"]`: null is None
+            (TyK::Adt(..), TyK::Opt(b)) if self.is_json(from) && matches!(self.t.k(b), TyK::Str | TyK::Int(IntK::I64) | TyK::F64 | TyK::Bool) => {
+                let m = match self.t.k(b) {
+                    TyK::Str => "_maybe_str",
+                    TyK::Int(_) => "_maybe_int",
+                    TyK::F64 => "_maybe_float",
+                    _ => "_maybe_bool",
+                };
+                let m = self.find_method(from, m)?.expect("a method of json.Value");
+                let inst = self.instantiate(fx, &m.def, m.module, Some(m.owner), None, vec![], HashMap::new(), sp)?;
+                let ty = self.insts[inst as usize].ret;
+                return ok(te(TX::Call(inst, vec![e]), ty, sp));
             }
             (_, TyK::Opt(b)) => {
                 return Ok(match self.convert(fx, e, b)? {

@@ -16,12 +16,12 @@
 
 import _libm
 
-extern "bigint.h" def cyn_add(r: list[u32], a: list[u32], b: list[u32])
-extern "bigint.h" def cyn_sub(r: list[u32], a: list[u32], b: list[u32])
-extern "bigint.h" def cyn_mul(r: list[u32], a: list[u32], b: list[u32])
-extern "bigint.h" def cyn_divmod(q: list[u32], r: list[u32], a: list[u32], b: list[u32])
-extern "bigint.h" def cyn_digits(m: list[u32], out: list[u8], end: int)
-extern "bigint.h" def cyn_read(m: list[u32], digits: list[u8], a: int, b: int) -> int
+extern "bigint.h" def cyn_add(r: list[u32], a: list[u32], b: list[u32]) threadsafe changes r
+extern "bigint.h" def cyn_sub(r: list[u32], a: list[u32], b: list[u32]) threadsafe changes r
+extern "bigint.h" def cyn_mul(r: list[u32], a: list[u32], b: list[u32]) threadsafe changes r
+extern "bigint.h" def cyn_divmod(q: list[u32], r: list[u32], a: list[u32], b: list[u32]) threadsafe changes q, r
+extern "bigint.h" def cyn_digits(m: list[u32], out: list[u8], end: int) threadsafe changes out
+extern "bigint.h" def cyn_read(m: list[u32], digits: list[u8], a: int, b: int) -> int threadsafe changes m
 
 struct BigInt:
     _v: int                  # the value, or +1/-1 when there are limbs
@@ -70,7 +70,8 @@ struct BigInt:
             # only the remainder: modulo a prime of some hundred bits this is most of the work
             if _cmpm(x, y) < 0: return self if self._v > 0 else _make(False, _subm(y, x))
             r: list[u32] = [0] * len(y)
-            cyn_divmod(_NONE, r, x, y)
+            none: list[u32] = []
+            cyn_divmod(none, r, x, y)
             m = _make(False, r)
             return m if self._v > 0 or m._v == 0 else b - m
         return divmod(self, b)[1]
@@ -487,7 +488,6 @@ def _cmpm(a: list[u32], b: list[u32]) -> int:
         if a[i] != b[i]: return 1 if a[i] > b[i] else -1
     return 0
 
-_NONE: list[u32] = []
 def _addm(a: list[u32], b: list[u32]) -> list[u32]:
     r: list[u32] = [0] * (max(len(a), len(b)) + 1)
     cyn_add(r, a, b)

@@ -1,0 +1,29 @@
+exit 0
+pick a
+3
+3 1
+which
+size
+3 2
+pick b
+pick d
+9 2
+pick c
+2
+pick n
+add
+dec
+11
+[3]
+-3 [-1, -2] [3, 2, 1]
+6 1
+-1 1 2
+True
+-3
+[0, -1]
+2 -2
+neg None
+8 -5 -6
+['apply', 'map', 'sort', 'reduce', 'max', 'assign', 'alone', 'in a list', 'callable', 'walrus', 'comp', 'comp', 'outer', 'deco', 'nested', 'neg', 'doc', 'field', 'get', 'field', 'field', 'get']
+KeyError '-'
+IndexError list index out of range

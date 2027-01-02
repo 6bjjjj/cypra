@@ -63,10 +63,10 @@ static bool cyegl_start(void) {
   if (cyegl.tried) { if (!cyegl.dpy) cygl_say("this computer has no driver for OpenGL"); return cyegl.dpy != NULL; }
   cyegl.tried = true;
   /* laptops with two cards: the fast one, unless the user has decided (DRI_PRIME=0: the one of the screen) */
-  const char* wish = getenv("DRI_PRIME");
+  const char* wish = cy_getenv("DRI_PRIME");
   const bool prime = !wish || strcmp(wish, "0");
-  setenv("DRI_PRIME", "1", 0);
-  if (!access("/proc/driver/nvidia/version", F_OK)) setenv("__NV_PRIME_RENDER_OFFLOAD", "1", 0);
+  if (!wish) cy_setenv("DRI_PRIME", "1");
+  if (!access("/proc/driver/nvidia/version", F_OK) && !cy_getenv("__NV_PRIME_RENDER_OFFLOAD")) cy_setenv("__NV_PRIME_RENDER_OFFLOAD", "1");
   void* d = cyegl.dll = dlopen("libEGL.so.1", RTLD_NOW | RTLD_LOCAL);
   if (!d) { cygl_say("libEGL.so.1 is not installed"); return false; }
 #define CYEGL_GET(field, name) if (!(cyegl.field = (void*)dlsym(d, name))) { cygl_say("%s is missing in libEGL.so.1", name); return false; }

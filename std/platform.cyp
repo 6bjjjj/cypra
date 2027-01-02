@@ -5,11 +5,11 @@
 #
 # python_version() is the version of Python whose results Cypra follows. uname() has the fields system, node, release, version, machine.
 
-extern def cys_platform() -> str
-extern def cys_hostname() -> str
-extern def cys_os_version() -> str
-extern def cys_machine() -> str
-extern def cys_getenv(name: str) -> str?
+extern def cys_platform() -> str threadsafe
+extern def cys_hostname() -> str threadsafe
+extern def cys_os_version() -> str threadsafe
+extern def cys_machine() -> str threadsafe
+extern def cys_getenv(name: str) -> str? threadsafe
 
 def system() -> str: return {"windows": "Windows", "macos": "Darwin"}.get(cys_platform(), "Linux")
 def node() -> str: return cys_hostname()

@@ -1,0 +1,5 @@
+exit 0
+end
+atexit
+closed 1
+text that was still in the buffer

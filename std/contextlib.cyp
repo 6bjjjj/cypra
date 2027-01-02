@@ -45,8 +45,8 @@ class nullcontext[T]:
 
 extern def cys_capture_begin()
 extern def cys_capture_end() -> str
-extern def cys_cwd() -> str
-extern def cys_chdir(path: str)
+extern def cys_cwd() -> str threadsafe
+extern def cys_chdir(path: str) threadsafe
 # What is printed inside of the block goes to a file or io.StringIO(), when the block ends.
 class redirect_stdout[F]:
     _to: F

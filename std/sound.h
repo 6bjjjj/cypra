@@ -32,14 +32,36 @@
 struct CyMixer {
   i64 late;                            /* how often the device ran empty */
   int stop;
+  uintptr_t taken;                     /* the thread that has the device, from cym_open() to cym_shut(); 0: nobody */
+  int saying;                          /* somebody reads or writes `why` */
   char why[160];
 };
 CY_ONE struct CyMixer cym;
 static void cym_ask_stop(bool on) { __atomic_store_n(&cym.stop, on, __ATOMIC_RELEASE); }
 static i64 cym_late(void) { return __atomic_load_n(&cym.late, __ATOMIC_RELAXED); }
-static CyR cym_why(void) { return cy_r(cy_str_z(cym.why)); }
+static void cym_say_lock(void) { while (__atomic_exchange_n(&cym.saying, 1, __ATOMIC_ACQUIRE)) {} }
+static void cym_say_unlock(void) { __atomic_store_n(&cym.saying, 0, __ATOMIC_RELEASE); }
+static void cym_say(const char* what, unsigned long code) { /* code 0: no number */
+  char text[sizeof cym.why];
+  if (code) snprintf(text, sizeof text, "%s (WASAPI: 0x%08lX)", what, code); else snprintf(text, sizeof text, "%s", what);
+  cym_say_lock();
+  memcpy(cym.why, text, sizeof text);
+  cym_say_unlock();
+}
+static CyR cym_why(void) {
+  char text[sizeof cym.why];
+  cym_say_lock();
+  memcpy(text, cym.why, sizeof text);
+  cym_say_unlock();
+  return cy_r(cy_str_z(text));
+}
 
 /* ------------------------------------------------------------------ the device; everything below runs on the mixing thread */
+
+static bool cym_mine(void) { return __atomic_load_n(&cym.taken, __ATOMIC_ACQUIRE) == (uintptr_t)&cy_th; }
+static bool cym_take(void) { uintptr_t nobody = 0; return __atomic_compare_exchange_n(&cym.taken, &nobody, (uintptr_t)&cy_th, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE); }
+static void cym_give(void) { __atomic_store_n(&cym.taken, 0, __ATOMIC_RELEASE); }
+static void cym_check(void) { if (!cym_mine()) cy_raise(CY_E_RUNTIME, NULL, "the sound device belongs to another thread"); }
 
 struct CySpeakers {
   bool quiet;                          /* everything as usual, but only zeros reach the loudspeakers: for tests */
@@ -80,13 +102,15 @@ static bool cym_open_device(void) {
   if (SUCCEEDED(r)) r = IAudioClient_GetBufferSize(cyd.client, &cyd.frames);
   if (SUCCEEDED(r)) r = IAudioClient_GetService(cyd.client, &cym_IID_render, (void**)&cyd.render);
   if (SUCCEEDED(r)) return true;
-  snprintf(cym.why, sizeof cym.why, "%s (WASAPI: 0x%08lX)", step, (unsigned long)r);
+  cym_say(step, (unsigned long)r);
   cym_close_device();
   return false;
 }
 static bool cym_open(i64 rate, i64 size, i64 how) { /* how 0: loudspeakers, 1: the same, but silent, 2: only a clock */
+  if (!cym_take()) { cym_say("another thread mixes the sound of this program", 0); return false; }
   memset(&cyd, 0, sizeof cyd);
-  cym.late = 0; cym.why[0] = 0;
+  __atomic_store_n(&cym.late, 0, __ATOMIC_RELAXED);
+  cym_say("", 0);
   cyd.rate = rate; cyd.size = size; cyd.quiet = how == 1;
   /* the scheduler prefers threads that make sound; avrt.dll does that, and a high priority is the way without it */
   HMODULE avrt = LoadLibraryA("avrt.dll");
@@ -99,35 +123,40 @@ static bool cym_open(i64 rate, i64 size, i64 how) { /* how 0: loudspeakers, 1: t
     cyd.com = SUCCEEDED(r);
     cyd.event = CreateEventA(0, FALSE, FALSE, 0);
     r = CoCreateInstance(&cym_CLSID_enum, 0, CLSCTX_ALL, &cym_IID_enum, (void**)&cyd.all);
-    if (FAILED(r)) { snprintf(cym.why, sizeof cym.why, "Windows has no sound service (0x%08lX)", (unsigned long)r); return false; }
+    if (FAILED(r)) { cym_say("Windows has no sound service", (unsigned long)r); return false; }
     if (!cym_open_device()) return false;
   }
   cyd.since = cym_clock();
   return true;
 }
 static void cym_shut(void) {
+  if (!cym_mine()) return; /* nothing was opened here */
   cym_close_device();
   if (cyd.all) IMMDeviceEnumerator_Release(cyd.all);
   if (cyd.event) CloseHandle(cyd.event);
   cyd.all = 0; cyd.event = 0;
   if (cyd.com) CoUninitialize();
   cyd.com = false;
+  cym_give();
 }
 #else
 static f64 cym_clock(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (f64)t.tv_sec + (f64)t.tv_nsec * 1e-9; }
 static void cym_nap(int ms) { struct timespec t = { ms / 1000, ms % 1000 * 1000000L }; nanosleep(&t, 0); }
 static bool cym_open(i64 rate, i64 size, i64 how) {
+  if (!cym_take()) { cym_say("another thread mixes the sound of this program", 0); return false; }
   memset(&cyd, 0, sizeof cyd);
-  cym.late = 0; cym.why[0] = 0;
+  __atomic_store_n(&cym.late, 0, __ATOMIC_RELAXED);
+  cym_say("", 0);
   cyd.rate = rate; cyd.size = size;
-  if (how != 2) { strcpy(cym.why, "this system has no way to the loudspeakers yet: only init(devicename=\"off\") and \"memory\" work"); return false; }
+  if (how != 2) { cym_say("this system has no way to the loudspeakers yet: only init(devicename=\"off\") and \"memory\" work", 0); return false; }
   cyd.since = cym_clock();
   return true;
 }
-static void cym_shut(void) {}
+static void cym_shut(void) { if (cym_mine()) cym_give(); }
 #endif
 /* Waits until there is room and tells how many frames; -1 when the thread shall end */
 static i64 cym_wait(void) {
+  cym_check();
   for (;;) {
     if (__atomic_load_n(&cym.stop, __ATOMIC_ACQUIRE)) return -1;
 #ifdef _WIN32
@@ -161,6 +190,7 @@ static i64 cym_wait(void) {
   }
 }
 static void cym_put(const void* list, i64 from, i64 n) {
+  cym_check();
   if (n > cyd.want - cyd.have) n = cyd.want - cyd.have;
   if (cyd.at && n > 0) {
     if (cyd.quiet) memset(cyd.at + 2 * cyd.have, 0, (size_t)n * 8);
@@ -169,6 +199,7 @@ static void cym_put(const void* list, i64 from, i64 n) {
   cyd.have += n;
 }
 static void cym_done(void) {
+  cym_check();
 #ifdef _WIN32
   if (cyd.client) {
     IAudioRenderClient_ReleaseBuffer(cyd.render, (UINT32)cyd.have, 0);

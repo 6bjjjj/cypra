@@ -104,7 +104,7 @@ static Fibers* fibers(void) {
   f->os = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiberEx(NULL, FIBER_FLAG_FLOAT_SWITCH);
   if (!f->os) fail_memory();
 #endif
-  cy_mark_fibers = mark_fibers;
+  __atomic_store_n(&cy_mark_fibers, mark_fibers, __ATOMIC_RELEASE);
   return mine = a;
 }
 
@@ -141,11 +141,12 @@ static __attribute__((noinline)) void go(Fibers* a, i64 to) {
   cy_th.gens = t->gens;
   if (t->show_depth > 0) memcpy(cy_th.showing, t->showing, (size_t)MIN(t->show_depth, CY_SHOWN) * sizeof *t->showing);
   cy_th.deep = t->deep;
-  if (t->started) cy_th.stack_base = (void*)(uintptr_t)t->base;
   const i64 from = a->now;
   (void)from;
   a->now = to;
   cy_th.fiber = (u32)to;
+  if (t->started) CY_STACK((void*)(uintptr_t)t->base);
+  cy_th.others++;
 #ifdef _WIN32
   SwitchToFiber(t->os);
 #else
@@ -169,7 +170,7 @@ static void begin(void) {
   ENTER_STACK(f);
   f->base = f->stack + STACK;
 #endif
-  cy_th.stack_base = (void*)(uintptr_t)f->base;
+  CY_STACK((void*)(uintptr_t)f->base);
   f->started = true;
   if (a->gone >= 0 && a->gone != a->now) { drop(a->all[a->gone]); a->all[a->gone] = NULL; a->gone = -1; }
   CyClosure* c = f->run;
@@ -241,6 +242,6 @@ void cys_fiber_hooks(void* wait, void* sleep) {
   Fibers* a = fibers();
   a->wait = wait;
   a->sleep = sleep;
-  cy_socket_hook = wait_for_socket;
-  cy_sleep_hook = sleep_for;
+  __atomic_store_n(&cy_socket_hook, wait_for_socket, __ATOMIC_RELEASE);
+  __atomic_store_n(&cy_sleep_hook, sleep_for, __ATOMIC_RELEASE);
 }

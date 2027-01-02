@@ -297,19 +297,25 @@ def pictures() -> list[u32]:                    # one step, or a few, for each p
     return out + a.tolist()
 test "some steps for each picture": there(pictures)
 
-one, two = fresh(500), fresh(500)
-def look_one() -> list[u32]: return one.tolist()
-def other_thread() -> list[u32]:                # the main thread has not waited: the other one must see all starts (with OpenGL it has to wait, as always)
-    one.set(fresh(500).tolist())
-    out: list[u32] = []
-    for i in range(4):
-        for k in range(3 + i): turn(one, two, k)
-        if not gpu._teams(): gpu.sync()
-        t = spawn look_one()
-        out += t.join()
-    gpu.sync()
-    return out
-test "another thread reads": there(other_thread)
+def turned(n: int):
+    a, b = fresh(500), fresh(500)
+    for k in range(n): turn(a, b, k)
+    return a
+# the main thread has not waited: the other one must see all starts (with OpenGL it has to wait, as always). Other threads see only what never changes again
+one, two, three = turned(3), turned(7), turned(12)
+if not gpu._teams(): gpu.sync()
+def look(i: int) -> list[u32]: return one.tolist() if i == 0 else two.tolist() if i == 1 else three.tolist()
+seen = [t.join() for t in [spawn look(i % 3) for i in range(6)]]
+test "another thread reads":
+    for i in range(6): assert seen[i] == turned([3, 7, 12][i % 3]).tolist()
+
+def alone(n: int) -> int:                       # its own arrays: loops of a thread that is not the card's run on the processor
+    a, b = fresh(n), fresh(n)
+    for k in range(5): turn(a, b, k)
+    return sum([int(x) for x in a.tolist()]) + sum([int(x) for x in (b * u32(2)).tolist()[:3]])
+test "every thread has arrays of its own":
+    got = [t.join() for t in [spawn alone(400 + i) for i in range(6)]]
+    assert got == [alone(400 + i) for i in range(6)]
 
 # ---------------------------------------------------------------- the rule must not apply
 

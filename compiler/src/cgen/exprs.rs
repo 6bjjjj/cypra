@@ -42,7 +42,7 @@ impl Gen<'_> {
             TX::Call(..) | TX::CallItem(..) | TX::CallVirt(..) | TX::CallFn(..) | TX::Block(..) | TX::Walrus(..) | TX::WalrusGlobal(..)
             | TX::Spawn(_) => 2,
             // C math functions are pure; some may raise
-            TX::CallExtern(i, _) if self.c.externs[*i as usize].def.ext.as_ref().is_some_and(|x| x.header.as_deref() == Some("math.h")) => CHECKED_MATH.contains(&self.c.externs[*i as usize].def.name.as_str()) as u8,
+            TX::CallExtern(i, _) if self.c.of_math(*i) => CHECKED_MATH.contains(&self.c.externs[*i as usize].def.name.as_str()) as u8,
             // functions of the module bits on numbers have no effect at all
             TX::CallExtern(i, _) => match self.c.bits_function(*i) {
                 Some(n) if n.starts_with("cyb_load") => 1,
@@ -1020,14 +1020,20 @@ impl Gen<'_> {
             }
         }
         if top {
-            return format!("(&K{name})");
+            // [pick("a"), other()]: the closure is known, and what gives the function is evaluated all the same
+            if matches!(&x.k, TX::MakeItem(_, caps) if caps.is_empty()) || matches!(x.k, TX::Local(_) | TX::Global { checked: false, .. } | TX::SelfItem) {
+                return format!("(&K{name})");
+            }
+            let e = self.ex(x);
+            return format!("({{ (void)({e}); &K{name}; }})");
         }
         let e = self.ex(x);
         let t = self.tmp();
         format!("({{ CyClosure* {t} = cy_alloc(sizeof(CyClosure), CY_T_CLOSURE); {t}->env = {e}; {t}->code = (void*){name}; {t}; }})")
     }
 
-    fn call_extern(&mut self, i: u32, v: &[TE], sp: Span) -> String {
+    /// Declares this C function, or includes its header
+    pub fn use_extern(&mut self, i: u32) {
         let (def, ps, ret) = {
             let x = &self.c.externs[i as usize];
             (x.def.clone(), x.params.clone(), x.ret)
@@ -1060,6 +1066,13 @@ impl Gen<'_> {
                 }
             }
         }
+    }
+    fn call_extern(&mut self, i: u32, v: &[TE], sp: Span) -> String {
+        self.use_extern(i);
+        let (def, ps, ret) = {
+            let x = &self.c.externs[i as usize];
+            (x.def.clone(), x.params.clone(), x.ret)
+        };
         let n = def.name.clone();
         let math = def.ext.as_ref().is_some_and(|x| x.header.as_deref() == Some("math.h"));
         if math && CHECKED_MATH.contains(&n.as_str()) && !(n == "sqrt" && self.sites.on && self.unsigned(&v[0], &self.f.unsigned)) {

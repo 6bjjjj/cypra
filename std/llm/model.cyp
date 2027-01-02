@@ -36,9 +36,9 @@ _SCORES = 16 << 20           # so many scores of attention are kept at a time
 
 # These functions write without checks, and the compiler does not see it: in a parallel loop every iteration has to keep to its own part of
 # the result. The callers check the ranges.
-extern "simd.h" def cyx_float_panels(kind: int, w: list[f32], at: int, size: int, lo: int, hi: int, rows: int, cols: int, x: list[f32], k: int, n: int, out: list[f32])
-extern "simd.h" def cyx_skip(x: list[f32]) -> int       # bytes up to the next multiple of 64 in memory
-extern def cy_gc_collect()
+extern "simd.h" def cyx_float_panels(kind: int, w: list[f32], at: int, size: int, lo: int, hi: int, rows: int, cols: int, x: list[f32], k: int, n: int, out: list[f32]) threadsafe changes out
+extern "simd.h" def cyx_skip(x: list[f32]) -> int threadsafe  # bytes up to the next multiple of 64 in memory
+extern def cy_gc_collect() threadsafe
 
 # Numbers side by side in a panel
 _LANES = 16

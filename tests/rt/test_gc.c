@@ -15,6 +15,10 @@
 #else
 #include "../../runtime/internal.h"
 #endif
+#if !defined CY_TEST_FULL && !defined cy_getenv
+#include <stdlib.h>
+const char* cy_getenv(const char* name) { return getenv(name); } /* os.c has it */
+#endif
 #include <stdio.h>
 #include <sys/stat.h>
 #include <stdlib.h>
@@ -1065,6 +1069,22 @@ static __attribute__((noinline)) void leak(size_t live, size_t garbage, int per)
     for (int i = 0; i < per; i++) { p = cy_alloc(garbage, CY_T_BYTES); p[garbage - 1] = 1; }
   }
 }
+#ifdef _WIN32
+/* Large objects need marks, room and whole pieces of 2 MB: whether one of them is refused depends on a few KB. Nearly all of the memory has to be of use, whatever the limit is. */
+static __attribute__((noinline)) void test_large(size_t kb) {
+  static const struct { size_t live, garbage; int per; } mix[] = { { 300000, 200000, 10 }, { 5 << 20, 64, 1000 }, { 5 << 20, 1 << 20, 2 }, { 2 << 20, 1 << 20, 1 } };
+  for (volatile size_t i = 0; i < sizeof mix / sizeof *mix; i++) {
+    CyHandler h;
+    if (CY_TRY(h)) { leak(mix[i].live, mix[i].garbage, mix[i].per); }
+    size_t n = 0;
+    for (char* p = root; p; memcpy(&p, p + 8, 8)) n++;
+    const size_t used = n * mix[i].live >> 10;
+    if (used < kb * 7 / 10) { failures++; printf("FAILED limit %zu KB, objects of %zu bytes: only %zu KB of use\n", kb, mix[i].live, used); }
+    root = NULL;
+    collect_clean();
+  }
+}
+#endif
 static __attribute__((noinline)) void test_exhaustion(void) {
   static const struct { size_t live, garbage; int per; } mix[] = {
     { 64, 64, 0 }, { 64, 640, 1 }, { 1000, 5000, 3 }, { 40000, 100, 100 }, { 300000, 200000, 10 }, { 5 << 20, 64, 1000 }, { 100000, 90000, 20 } };
@@ -1568,12 +1588,13 @@ static void recorded(void) { /* what a --debug build does */
 }
 
 #ifdef _WIN32
-static void limit_memory(size_t mb) { /* the system refuses to commit more than that */
-  JOBOBJECT_EXTENDED_LIMIT_INFORMATION l = { .ProcessMemoryLimit = mb << 20 };
+static void limit_kb(size_t kb) { /* the system refuses to commit more than that */
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION l = { .ProcessMemoryLimit = kb << 10 };
   l.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
   HANDLE job = CreateJobObjectW(NULL, NULL);
   CHECK(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &l, sizeof l) && AssignProcessToJobObject(job, GetCurrentProcess()));
 }
+static void limit_memory(size_t mb) { limit_kb(mb << 10); }
 #endif
 static void crash_child(const char* what) {
   cy_out("before\n", 7); /* must be flushed by every kind of exit */
@@ -1595,6 +1616,12 @@ static void crash_child(const char* what) {
     limit_memory(100);
     test_exhaustion();
     if (failures) cy_exit(7);
+  }
+  if (!strcmp(what, "large")) {
+    const size_t kb = cy_argc > 3 ? (size_t)atoi(cy_argv[3]) : 102400;
+    limit_kb(kb);
+    test_large(kb);
+    cy_exit(failures ? 7 : 0);
   }
   if (!strcmp(what, "uncaught")) { limit_memory(100); leak(64, 640, 1); }
   if (!strcmp(what, "starved")) {
@@ -1687,6 +1714,13 @@ static void test_crashes(void) {
   code = run_child("crash commit", out, sizeof out);
   if (code) printf("%s", out);
   CHECK(code == 0);
+  for (int k = 0; k < 12; k++) {
+    char args[40];
+    snprintf(args, sizeof args, "crash large %d", 102400 - 192 * k);
+    code = run_child(args, out, sizeof out);
+    if (code) printf("%s", out);
+    CHECK(code == 0);
+  }
   code = run_child("crash uncaught", out, sizeof out);
   CHECK(code == 1 && strstr(out, "before\nTraceback (most recent call last):\nMemoryError: out of memory (allocating "));
   expect("crash starved", 1, "before\nMemoryError: out of memory (the stack cannot grow)\n");

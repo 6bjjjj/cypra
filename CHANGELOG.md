@@ -1,5 +1,76 @@
 # Changes
 
+## 0.2.3, 2 January 2027
+
+**Please update when your program changes environment variables while threads run.** On Linux a program that sets `os.environ` or calls `os.putenv` in one thread, while another one reads the environment, could crash; two small tests did so in 14 of 24 runs with 0.2.2. The check for data races did not see it, in no version before this one. Now the runtime puts these uses in order, and such a program is right on every system.
+
+**A change that can break programs:** a C function of your own (`extern`) that is called in `parallel for`, `parallel [...]` or spawned code needs the word `threadsafe` now. See below.
+
+**Please update when your program runs `http.Server` or reads JSON that others send.** In 0.1.x to 0.2.2 a client could stop or block such a program, or have one answer taken for two. Closed now, each with a test:
+
+- `http.Server`: requests that a proxy in front of the server reads in another way (two lengths, a length together with chunks), control characters in headers and in the log, line ends in the text of an answer, clients that send or read very slowly, endless trailers, forms with millions of fields, and connections that cost more and more the more data the program holds.
+- JSON that is nested so deeply that the stack is full raises a `RuntimeError` (`ValueError` when it is written). Until now it ended the program.
+- The server is stricter: a client that sends two lengths, a length together with chunks, odd characters in the name of a header, two hosts, or a version other than HTTP/1.0 and 1.1 gets the answer 400. `form()` takes at most 10,000 fields (413).
+- What remains is in the documents: there is no https, a handler that calls itself as deep as a visitor wants still ends the program, slow readers keep a thread on Windows and macOS, and thousands of long requests at the same time can leave a visitor without an answer.
+
+New:
+
+- **C functions say what they do to threads.** `extern "x.h" def f(a: ptr, n: int) -> int threadsafe changes a`: several threads may call `f` at the same time, and it writes into `a`. Without `threadsafe` a call in parallel code is a compile error, also through other functions and through function values. Until now the check took it for granted that C code keeps no state of its own. The functions of the library declare themselves in the same way; what belongs to one thread, such as the window, the fonts and the drawing with OpenGL, is refused in other threads now. The functions of `math.h` that only calculate need no word. The compiler believes the words, it does not read the C code.
+- **`web`, a package for web sites**: components, forms, sortable tables, charts as SVG and movement, rendered on the server, and a server that sends strict security headers and refuses forged forms. Most pages need no script. It speaks `http` only and has no login, no limits for each visitor and no uploads; it was tested in Chromium. `examples/website.cyp` shows all of it.
+- A `parallel for` that has to run in order on one core says so, with its line and the reason: `main.cyp:5: note: this parallel loop runs in order on one core: 'row' is part of 'GRID', which the loop uses, too`. This is decided when the loop starts, because only then it is known whether two names lead to the same list; until now nobody could see it. Each loop says it once, on standard error; `CYPRA_NOTES=off` turns it off. `cypra check --explain` lists the loops to which it may happen.
+- A program whose `http.Server` has a handler that changes a list, an object or a counter from outside of it says so when the server starts: every connection has its own copy, so the others never saw the change. Until now this stood only in the documents.
+
+Bug fixes:
+
+- **Data races that the compiler or the library let through in 0.1.x to 0.2.2**, each with a test now:
+  - A list that is given to a C function as an address (`ptr`) is checked like the list itself, also when the address goes through variables, functions and conditions. Until now a loop whose rounds all wrote into one list in this way was accepted. An address cannot be sent to another thread any more: the list could end before that thread used it.
+  - Arrays of the module `gpu` in an ordinary `parallel for` (not a `@gpu` function) were not checked: `a[i % 8] += 1` was accepted and lost additions. Now the rules are those of lists.
+  - `socket.recvfrom()` in several threads could name the sender of another packet.
+  - One connection that one thread reads while another one writes: in a program that had started a `threading.Thread`, reading could end with `TimeoutError` although no limit was set.
+  - `f.seek()`, `f.truncate()` and `f.readline()` of a binary file are refused in parallel code when other threads can see the file, as `f.read()` was before: a file has one position. `contextlib.redirect_stdout` is refused there, too, because it takes the output of all threads.
+  - Two threads that waited with `pygame.time.wait()` at once could wait for ever on Windows.
+  - A function that is given to embedded Python (`import python...`) or to a C function, also inside of a list or an object, and starts a task: the task could read a constant of the program before it had its value. A few programs without a race are refused now, too: when another function of the same type starts a task and the constant gets its value further down. Giving it its value first helps.
+  - Smaller ones, in the tables of `subprocess`, `getpass`, `signal`, `gpu` and `pygame.mixer` and in the texts of system errors.
+- `signal.raise_signal()` in a task did not reach the main thread. It does now.
+- When a program used embedded Python for the first time behind `atexit.register()` or `Thread.start()`, the functions of `atexit` did not run at its end, and threads were not waited for.
+- A program with embedded Python could crash at its end while a task that nobody had waited for still read a large list, or still used a channel of the main program.
+- A list of functions that is given to embedded Python ended the compiler with an internal error. It is an ordinary error now: a function can only be passed on its own.
+- On Windows a program that `subprocess` had started and whose own child still held its output could stop other threads for seconds when it was cleaned up.
+- `http.Server` names `HEAD` among the allowed methods in an answer 405.
+- A folder named `web`, or like another package of the library, somewhere above the program is no longer taken for the package. One beside the program is.
+- **Values given to a constructor could be ignored without a word.** `def __init__(self, items=None): self.items = items if items is not None else []`: when the first object of the program was made without `items`, the compiler took `items` for `None` in every later one, too, and `Bag([1, 2])` was empty. The same for `x if x is None else ...` in a function that gets an element of a list which is still empty.
+- **What a class stores before `super().__init__()` was lost** when the class above has a value of the same name: with `size = 3` there, `self.size = size; super().__init__()` left 3 in the object.
+- In a `.py` file `self.message = ...` in an exception class is an attribute of its own, as in Python. Up to 0.2.2 it replaced the text of the exception, so `str(e)` was wrong after `super().__init__(f"{code}: {message}")`. In a `.cyp` file `message` is the text.
+- `None in row` was false for a tuple or a list with values of several types that holds `None`.
+- `self.__dict__.update(...)`, `self.__dict__["x"] = 1` and the same with `vars(self)` changed nothing. They are compile errors now.
+- **`isinstance` could take the wrong branch without a word.** `xs = []`, then a function that asks `isinstance(x, int)` for the elements of `xs`, and only further down `xs.append(3)`: the question was answered before the type was known, and the answer was no. The same for dictionaries, attributes and variables that are empty or `None` at first, for `hasattr`, `getattr` with a default and `callable`, and for an empty `()` or `[]` anywhere in the program next to real values. Now the compiler checks the program again when it learns the type later, and where that does not help it is a compile error. 0.1.x to 0.2.2 have this fault.
+- **Whole numbers in a list could become floats.** `xs = []`, then `for x in xs: if x > 0.5`, or an `x` that also runs through a list of floats, and only further down `xs.append(3)`: the list was taken for a list of floats, and 3 became 3.0; `True` became 1 in the same way. A use is only a guess now: when a value of another type is stored, the program is checked again with that type. A list that gets whole numbers and floats is a list of floats, as before. 0.1.x to 0.2.2 have this fault.
+- **`pick("a")(1, 2)` did not run `pick`** when the compiler knew from the type which function comes back: `jobs.pop()()` removed nothing, a counter in `pick` stayed as it was, and `table["-"](1, 1)` raised no `KeyError`. Now what gives the function is evaluated first, as in Python. 0.1.x to 0.2.2 have this fault.
+- `type(a) is type(b)` could be false for two objects of the same class: in `.py` files when the name of the class has seven letters or more, in `.cyp` files from sixteen on. `==` was right.
+- A subclass that gives the parameters of a method another order, `f(self, a, b)` and `f(self, b, a)`: `x.f(a=1, b=2)` through a variable of the base class mixed the two up. The compiler refuses such a call now.
+- `isinstance(x, list)`, and `dict`, `set` and `tuple`, was always false for a variable that may also be `None`.
+- `"\012"` and `"\033[1m"`: a backslash with one to three octal digits is one character, as in Python. 0.1.x to 0.2.2 read only `\0` and left the other digits in the text, so a program that prints colours with `\033[` printed them wrong.
+- `SIZE = 3` in the body of a `NamedTuple` belongs to the class. 0.1.x to 0.2.2 made it one more element of every tuple, so `print`, `==`, unpacking and `_fields` were wrong.
+- **`cfg.get("port") is None` was false for a `null` in a JSON document**, so a program took `null` for a value. It is true now, as in Python, and so are `None == v`, `v in (None, "")`, `xs.count(None)` and a list with `null` compared with one that has `None`. 0.1.x to 0.2.2 have this fault.
+- `port: int | None = doc["port"]` raised a `TypeError` for `null`, and so did an argument or a comparison of that type. `null` is `None` there, too.
+- `count()` and `index()` of a tuple did not see elements that may be `None`, or that come out of a JSON document: with `def find(n) -> int | None`, `(find(5), 3).count(5)` was 0.
+- A value that may be `None` can be compared with a number of another kind: `n == 1.0` for `n: int | None` was refused, and `n in (1.0, 2.5)` ended with C code that does not compile.
+- `f"{cfg.get('host')}"` raised a `TypeError` in 0.2.2: the text of a value of JSON, a `Decimal` or a date that may also be `None`.
+- `a.keys() == b.keys()` and `a.items() == b.items()` depended on the order of the entries, and `<=`, `<`, `>=` and `>` compared lists. They compare sets now, as in Python, also in a chain and for `defaultdict`, `OrderedDict`, `Counter` and objects out of JSON.
+- `d.keys() == {"a", "b"}` was false in `.py` files and a compile error in `.cyp` files. `keys()` and `items()` can be compared with sets now.
+- `iter(d.values())` and `iter(d.items())` went over a copy: the error for a dict that changes its size on the way was missing, and `next(iter(d.values()))` took time for the whole dict. A dict used as a queue, whose oldest key is taken out again and again, took time for every key that had been there.
+- `json`: `dumps(..., sort_keys=True)` sorts keys that are numbers by their size, no longer as texts, where 10 came before 9. `v.extend(v)` and `v += v` of a list out of JSON went on until the memory was full. Large whole numbers are compared with floats exactly, `-v` of `0.0` is `-0.0`, and keys that are not finite are written as in Python; `allow_nan=False` refuses them, except in a dict whose values have several types. The key `None` is written as `null`, no longer as `None`, and a member of `class Kind(str, Enum)` as its text, no longer as `Kind.A`.
+- `v.get(3)`, `3 in v`, `v.pop(3)` and `v[3]` for an object out of JSON: a key that is no text is missing there, as in Python. A program that writes such a document itself, `{"limits": {1: "low"}, "name": "x"}`, gets a `TypeError` for `doc["limits"].get(1)`, because the key is a text there: ask for `"1"`. Up to 0.2.2 such a line with a number was an error of the compiler.
+- A program with a text such as `"see cy_sums_f64"`, the name of a function inside the runtime, could not be built.
+- `array("q")` raised an `OverflowError` for every number.
+- A thread with a name of its own no longer counts for the names `Thread-1`, `Thread-2` of the others.
+- On Windows one of two programs that were started at the same moment right after an installation could end with `cannot write ahead.h: Access is denied`.
+- A program that starts a `threading.Thread` and has a constant whose value comes from `hashlib`, or from another function that calls a function value, could be refused: "it may be assigned while the task is running". The compiler took any function of the program for the one that is called; now only those of the right type count.
+- A program close to its limit of memory could get a `MemoryError` although most of its memory was free.
+- Two threads could fill the tables for letters outside ASCII and for powers of ten at the same moment, and one could read how much memory a place in the program needs while another one noted it. The values were the same or only a hint for the collector, so no result was wrong, but by the rules of C these were data races.
+
+Also: `http.Server` needs fewer system calls and instructions for a request, printing deeply nested values takes linear time, and functions that only put a text together write into the text of their caller.
+
 ## 0.2.2, 27 December 2026
 
 **Please update when you use `spawn`.** 0.1.x, 0.2.0 and 0.2.1 accept programs with a data race in these cases; they are compile errors now, each with a test:

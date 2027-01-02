@@ -23,8 +23,8 @@ extern "window.h" def cyw_screen(i: int, what: int) -> int
 extern "window.h" def cyw_next(out: ptr) -> bool
 extern "window.h" def cyw_event_text() -> str
 extern "window.h" def cyw_pretend(kind: int, a: int, b: int, c: int, d: int, e: int, mod: int)
-extern "window.h" def cyw_now() -> int
-extern "window.h" def cyw_wait_until(when: int, spin: bool)
+extern "window.h" def cyw_now() -> int threadsafe
+extern "window.h" def cyw_wait_until(when: int, spin: bool) threadsafe
 extern "glcore.h" def cygl_reason() -> str
 
 DO_TITLE = 1

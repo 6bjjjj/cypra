@@ -1,6 +1,6 @@
 //! Interned types with unification variables.
 use crate::diag::Span;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What an element of an empty list or dictionary is that is written as an argument: f([])
 pub const EMPTY_ARGUMENT: &str = "element of an empty argument";
@@ -76,12 +76,33 @@ pub struct VarInfo {
     pub int_lit: bool,
     pub span: Span,
     pub what: &'static str,
+    /// Where it was made: an index of Types::places
+    pub place: u32,
+    /// Nothing told what it is, so any type is as good: there is no value of this type.
+    pub guess: bool,
+    /// A use told what it is, `x > 0.5`, and not a value that was stored there: see check/guesses.rs
+    pub soft: bool,
+    /// See Types::banned
+    pub firm: bool,
 }
+
+/// How a type variable is found again when the program is checked once more: the place, line and column, and how many that place made there before.
+pub type OpenKey = (u64, u32, u32, u32);
 
 pub struct Types {
     kinds: Vec<TyK>,
     map: HashMap<TyK, Ty>,
     pub vars: Vec<VarInfo>,
+    /// The bodies that were checked, each time again: the same number for the same function with the same types
+    pub places: Vec<u64>,
+    pub place: u32,
+    /// What an earlier check of the program found for variables, see check/early.rs, and how often each of them was made in a place
+    pub given: HashMap<OpenKey, Ty>,
+    /// Those for which a guess has to do, because the program is an error without it
+    pub banned: HashSet<OpenKey>,
+    /// Those of `given` that are guesses themselves
+    pub loose: HashSet<OpenKey>,
+    seen: HashMap<(u32, u32, u32), u32>,
     /// Variables in the order they were bound, so that a trial unification can be undone.
     trail: Vec<u32>,
     pub adt_names: Vec<String>,
@@ -102,7 +123,7 @@ pub const PY: Ty = Ty(12);
 
 impl Types {
     pub fn new() -> Types {
-        let mut t = Types { kinds: vec![], map: HashMap::new(), vars: vec![], trail: vec![], adt_names: vec![], item_names: vec![] };
+        let mut t = Types { kinds: vec![], map: HashMap::new(), vars: vec![], places: vec![0], place: 0, given: HashMap::new(), banned: HashSet::new(), loose: HashSet::new(), seen: HashMap::new(), trail: vec![], adt_names: vec![], item_names: vec![] };
         for k in [
             TyK::Int(IntK::I64), TyK::F64, TyK::F32, TyK::Bool, TyK::Str, TyK::Unit, TyK::Never, TyK::Ptr, TyK::CStr, TyK::File,
             TyK::Int(IntK::U8), TyK::Int(IntK::U64), TyK::Py,
@@ -127,13 +148,23 @@ impl Types {
         if matches!(self.k(t), TyK::Opt(_)) { t } else { self.mk(TyK::Opt(t)) }
     }
     pub fn var(&mut self, span: Span, what: &'static str) -> Ty {
-        self.vars.push(VarInfo { bound: None, int_lit: false, span, what });
+        let (mut bound, mut firm, mut soft) = (None, false, false);
+        if !self.given.is_empty() || !self.banned.is_empty() {
+            let n = self.seen.entry((self.place, span.line, span.col)).or_insert(0);
+            bound = self.given.get(&(self.places[self.place as usize], span.line, span.col, *n)).copied();
+            firm = self.banned.contains(&(self.places[self.place as usize], span.line, span.col, *n));
+            soft = !firm && bound.is_some() && self.loose.contains(&(self.places[self.place as usize], span.line, span.col, *n));
+            *n += 1;
+        }
+        self.vars.push(VarInfo { bound, int_lit: false, span, what, place: self.place, guess: false, soft, firm });
         self.mk(TyK::Var(self.vars.len() as u32 - 1))
     }
     pub fn int_var(&mut self, span: Span) -> Ty {
-        self.vars.push(VarInfo { bound: None, int_lit: true, span, what: "number" });
+        self.vars.push(VarInfo { bound: None, int_lit: true, span, what: "number", place: self.place, guess: false, soft: false, firm: false });
         self.mk(TyK::Var(self.vars.len() as u32 - 1))
     }
+    /// The type itself, also when it is a variable that has a type by now
+    pub fn top(&self, t: Ty) -> &TyK { &self.kinds[t.0 as usize] }
     /// Follows variable bindings at the top level.
     /// Every type that the program has
     pub fn all(&self) -> impl Iterator<Item = Ty> { (0..self.kinds.len() as u32).map(Ty) }
@@ -215,6 +246,61 @@ impl Types {
     pub fn has_item(&self, t: Ty) -> bool {
         matches!(self.k(t), TyK::Item(_)) || self.children(t).into_iter().any(|c| self.has_item(c))
     }
+    /// The type with `int` for integer literals, which stay open
+    pub fn as_ints(&mut self, t: Ty) -> Ty {
+        if self.is_int_lit(t) { INT } else { self.rebuild(t, &mut |s, x| s.as_ints(x)) }
+    }
+    /// The variables on the way to the parts of type `t`: those that have no type yet, and those whose type is a guess, with the part of `from` in the same place.
+    pub fn guessed(&self, t: Ty, from: Ty, open: &mut Vec<u32>, soft: &mut Vec<(u32, Ty)>) {
+        let (mut t, mut last) = (t, None);
+        while let TyK::Var(v) = self.kinds[t.0 as usize] {
+            let x = &self.vars[v as usize];
+            if !x.int_lit {
+                last = Some(v);
+            }
+            match x.bound {
+                Some(b) => t = b,
+                None => {
+                    if !x.int_lit { open.push(v); }
+                    break;
+                }
+            }
+        }
+        // (a list that is stored in its own variable tells nothing)
+        if let Some(v) = last.filter(|v| self.vars[*v as usize].soft && !(self.is_var(t) && !self.is_int_lit(t)) && !self.goes_through(from, *v)) {
+            soft.push((v, from));
+        }
+        if std::mem::discriminant(self.k(t)) == std::mem::discriminant(self.k(from)) && !matches!(self.k(t), TyK::Var(_)) {
+            for (a, b) in self.children(t).into_iter().zip(self.children(self.sh(from))) {
+                self.guessed(a, b, open, soft);
+            }
+        }
+    }
+    fn goes_through(&self, mut t: Ty, v: u32) -> bool {
+        while let TyK::Var(w) = self.kinds[t.0 as usize] {
+            if w == v {
+                return true;
+            }
+            let Some(b) = self.vars[w as usize].bound else { return false };
+            t = b;
+        }
+        false
+    }
+    /// Is it a number, or a list of something, only because a use said so (check/guesses.rs)? Then nobody may expect that there.
+    pub fn is_guess(&self, t: Ty) -> bool {
+        let (mut t, mut last) = (t, None);
+        while let TyK::Var(v) = self.kinds[t.0 as usize] {
+            let x = &self.vars[v as usize];
+            if !x.int_lit {
+                last = Some(v);
+            }
+            match x.bound {
+                Some(b) => t = b,
+                None => return false,
+            }
+        }
+        matches!(self.kinds[t.0 as usize], TyK::Int(IntK::I64) | TyK::F64 | TyK::Bool | TyK::Str | TyK::List(_) | TyK::Dict(..) | TyK::Set(_) | TyK::Tuple(_)) && last.is_some_and(|v| self.vars[v as usize].soft)
+    }
     /// First unresolved variable inside `t`.
     pub fn open_var(&self, t: Ty) -> Option<u32> {
         if let TyK::Var(v) = self.k(t) {
@@ -289,7 +375,7 @@ impl Types {
         true
     }
     fn set(&mut self, v: u32, t: Ty) {
-        self.vars[v as usize].bound = Some(t);
+        (self.vars[v as usize].bound, self.vars[v as usize].soft) = (Some(t), !self.vars[v as usize].firm);
         self.trail.push(v);
     }
     /// Would `unify` succeed? Undoes any binding it made.

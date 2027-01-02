@@ -439,7 +439,7 @@ CYGL_FN i64 cygl_adopt(void* dc, void* rc, void* window, bool own, u32 group) {
 }
 /* Is this program compiled for finding mistakes? The variable CYPRA_GL_DEBUG of the environment (0 or 1) has the last word */
 CYGL_FN bool cygl_debugging(void) {
-  const char* e = getenv("CYPRA_GL_DEBUG");
+  const char* e = cy_getenv("CYPRA_GL_DEBUG");
   if (e && *e) return *e != '0';
 #ifdef __OPTIMIZE__
   return false;
@@ -594,7 +594,7 @@ CY_INLINE void cygl_bind_store(CyGlContext* x, u32 slot, u32 name, i64 at, i64 s
 #define CYGL_AT(p, from) ((p) && (from) >= 0 ? (void*)((char*)(p) + (from)) : NULL)
 
 /* Shadows of buffers that cannot be mapped, see cygl_map() */
-CY_ONE struct { i32 lock; volatile i32 n; CyGlOwned* cell[64]; } cygl_shadows;
+CY_ONE struct { i32 lock, n, room; CyGlOwned** cell; } cygl_shadows; /* the changed ones */
 static void cygl_shadow_lock(void) { while (__atomic_exchange_n(&cygl_shadows.lock, 1, __ATOMIC_ACQUIRE)) {} }
 static void cygl_shadow_unlock(void) { __atomic_store_n(&cygl_shadows.lock, 0, __ATOMIC_RELEASE); }
 static __attribute__((noinline, unused)) void cygl_shadows_out(void) {
@@ -604,24 +604,32 @@ static __attribute__((noinline, unused)) void cygl_shadows_out(void) {
     if (o->map && o->hi > o->lo && cygl_alive(o)) gl.NamedBufferSubData(o->name, o->lo, o->hi - o->lo, o->map + o->lo);
     o->lo = o->hi = 0;
   }
-  cygl_shadows.n = 0;
+  __atomic_store_n(&cygl_shadows.n, 0, __ATOMIC_RELEASE);
   cygl_shadow_unlock();
 }
 /* In front of every command that lets the card read buffers */
-CY_INLINE void cygl_ready_buffers(void) { if (CY_UNLIKELY(cygl_shadows.n)) cygl_shadows_out(); }
+CY_INLINE void cygl_ready_buffers(void) { if (CY_UNLIKELY(__atomic_load_n(&cygl_shadows.n, __ATOMIC_ACQUIRE))) cygl_shadows_out(); }
 static __attribute__((noinline, unused)) void cygl_shadow_changed(CyGlOwned* o, i64 at, i64 n) {
-  for (;;) {
-    cygl_shadow_lock();
-    if (o->hi > o->lo) { if (at < o->lo) o->lo = at; if (at + n > o->hi) o->hi = at + n; }
-    else if (cygl_shadows.n < 64) { o->lo = at; o->hi = at + n; cygl_shadows.cell[cygl_shadows.n++] = o; }
-    else { cygl_shadow_unlock(); cygl_shadows_out(); continue; }
-    cygl_shadow_unlock();
-    return;
+  cygl_shadow_lock();
+  if (o->hi > o->lo) { if (at < o->lo) o->lo = at; if (at + n > o->hi) o->hi = at + n; }
+  else {
+    if (cygl_shadows.n == cygl_shadows.room) { /* (this may be a thread without the context, so it cannot send what is there) */
+      const i32 room = cygl_shadows.room ? cygl_shadows.room * 2 : 64;
+      CyGlOwned** cell = realloc(cygl_shadows.cell, (size_t)room * sizeof *cell);
+      if (!cell) { cygl_shadow_unlock(); cy_raise(CY_E_MEMORY, NULL, "out of memory"); }
+      cygl_shadows.cell = cell;
+      cygl_shadows.room = room;
+    }
+    o->lo = at;
+    o->hi = at + n;
+    cygl_shadows.cell[cygl_shadows.n] = o;
+    __atomic_store_n(&cygl_shadows.n, cygl_shadows.n + 1, __ATOMIC_RELEASE);
   }
+  cygl_shadow_unlock();
 }
 static void cygl_shadow_gone(CyGlOwned* o) {
   cygl_shadow_lock();
-  for (i32 i = 0; i < cygl_shadows.n; i++) if (cygl_shadows.cell[i] == o) { cygl_shadows.cell[i] = cygl_shadows.cell[cygl_shadows.n - 1]; cygl_shadows.n--; break; }
+  for (i32 i = 0; i < cygl_shadows.n; i++) if (cygl_shadows.cell[i] == o) { cygl_shadows.cell[i] = cygl_shadows.cell[cygl_shadows.n - 1]; __atomic_store_n(&cygl_shadows.n, cygl_shadows.n - 1, __ATOMIC_RELEASE); break; }
   cygl_shadow_unlock();
   free(o->map);
   o->map = NULL;

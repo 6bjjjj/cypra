@@ -18,6 +18,9 @@ enum Sep {
     Var(String),
 }
 
+/// C functions of the library that return a text, and those that write it to the end of a buffer instead
+const WRITERS: &[(&str, &str)] = &[("cyh_escape", "cyh_escape_into")];
+
 /// A piece of a text that is no work to make
 enum Done<'a> {
     Lit(&'a str),
@@ -103,6 +106,14 @@ impl Gen<'_> {
                 let x = self.text_slice(e, |x| format!("bg_sb_slice({sb}, {x})")).expect("a slice of a text");
                 write!(o, "{x}; ").unwrap();
             }
+            TX::Call(..) | TX::CallExtern(..) if self.writer(e).is_some() => {
+                let (i, args, w) = self.writer(e).expect("a function that writes");
+                self.use_extern(i);
+                let at = self.header_of[&self.c.externs[i as usize].def.name];
+                self.header_of.insert(w.into(), at);
+                let x = self.seq_all(args, |_, x| format!("{w}({sb}, {})", x.join(", ")));
+                write!(o, "{x}; ").unwrap();
+            }
             _ => match self.shown(e) {
                 Some((v, false)) if self.c.t.sh(v.ty) == STR => self.piece(o, sb, v),
                 Some((v, repr)) => {
@@ -114,6 +125,23 @@ impl Gen<'_> {
                     write!(o, "cy_sb_str({sb}, {x}); ").unwrap();
                 }
             },
+        }
+    }
+    /// A call of one of the WRITERS, also through a function that does nothing else: `def escape(s, quote = True): return cyh_escape(s, quote)`
+    fn writer<'a>(&self, e: &'a TE) -> Option<(u32, &'a [TE], &'static str)> {
+        let named = |i: u32| {
+            let d = &self.c.externs[i as usize].def;
+            WRITERS.iter().find(|w| w.0 == d.name && d.ext.as_ref().is_some_and(|x| x.header.is_some())).map(|w| w.1)
+        };
+        match &e.k {
+            TX::CallExtern(i, a) => Some((*i, a, named(*i)?)),
+            TX::Call(c, a) => {
+                let b = &self.c.insts[*c as usize].body;
+                let [TS { k: SX::Return(Some(TE { k: TX::CallExtern(i, v), .. })), .. }] = &b.stmts[..] else { return None };
+                let through = v.len() == a.len() && b.params.len() == a.len() && v.iter().zip(&b.params).all(|(x, p)| matches!(x.k, TX::Local(l) if l == *p));
+                through.then_some((*i, &a[..], named(*i)?))
+            }
+            _ => None,
         }
     }
     /// Short texts are written in one or two words, except by `print`: a call is smaller, and the output takes longer than that anyway.

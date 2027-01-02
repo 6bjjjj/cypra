@@ -18,26 +18,26 @@
 #
 # The product of a big matrix of 4, 6, 8, 16 or 32 bits with vectors is in llm/kernels.cyp.
 
-extern "simd.h" def cyx_dot(x: list[f32], i: int, y: list[f32], j: int, n: int) -> f32
-extern "simd.h" def cyx_sum(x: list[f32], i: int, n: int) -> f32
-extern "simd.h" def cyx_dot64(x: list[float], i: int, y: list[float], j: int, n: int) -> float
-extern "simd.h" def cyx_sum64(x: list[float], i: int, n: int) -> float
-extern "simd.h" def cyx_dot_u8i8(x: list[u8], i: int, y: list[i8], j: int, n: int) -> int
-extern "simd.h" def cyx_largest(x: list[f32], i: int, n: int) -> f32
-extern "simd.h" def cyx_argmax(x: list[f32], i: int, n: int) -> int
-extern "simd.h" def cyx_axpy(f: f32, x: list[f32], i: int, y: list[f32], j: int, n: int)
-extern "simd.h" def cyx_scale(f: f32, x: list[f32], i: int, y: list[f32], j: int, n: int)
-extern "simd.h" def cyx_add(x: list[f32], i: int, y: list[f32], j: int, n: int)
-extern "simd.h" def cyx_mul(x: list[f32], i: int, y: list[f32], j: int, n: int)
-extern "simd.h" def cyx_exp(x: list[f32], i: int, y: list[f32], j: int, n: int)
-extern "simd.h" def cyx_tanh(x: list[f32], i: int, y: list[f32], j: int, n: int)
-extern "simd.h" def cyx_gelu(x: list[f32], i: int, y: list[f32], j: int, n: int)
-extern "simd.h" def cyx_copy(x: list[f32], i: int, y: list[f32], j: int, n: int)
-extern "simd.h" def cyx_fill(v: f32, y: list[f32], j: int, n: int)
-extern "simd.h" def cyx_rows_dot(a: list[f32], p: int, step: int, rows: int, x: list[f32], i: int, n: int, out: list[f32], j: int)
-extern "simd.h" def cyx_rows_sum(w: list[f32], i: int, a: list[f32], p: int, step: int, rows: int, n: int, out: list[f32], j: int)
-extern "simd.h" def cyx_softmax(x: list[f32], i: int, n: int)
-extern "simd.h" def cyx_width() -> int
+extern "simd.h" def cyx_dot(x: list[f32], i: int, y: list[f32], j: int, n: int) -> f32 threadsafe
+extern "simd.h" def cyx_sum(x: list[f32], i: int, n: int) -> f32 threadsafe
+extern "simd.h" def cyx_dot64(x: list[float], i: int, y: list[float], j: int, n: int) -> float threadsafe
+extern "simd.h" def cyx_sum64(x: list[float], i: int, n: int) -> float threadsafe
+extern "simd.h" def cyx_dot_u8i8(x: list[u8], i: int, y: list[i8], j: int, n: int) -> int threadsafe
+extern "simd.h" def cyx_largest(x: list[f32], i: int, n: int) -> f32 threadsafe
+extern "simd.h" def cyx_argmax(x: list[f32], i: int, n: int) -> int threadsafe
+extern "simd.h" def cyx_axpy(f: f32, x: list[f32], i: int, y: list[f32], j: int, n: int) threadsafe changes y
+extern "simd.h" def cyx_scale(f: f32, x: list[f32], i: int, y: list[f32], j: int, n: int) threadsafe changes y
+extern "simd.h" def cyx_add(x: list[f32], i: int, y: list[f32], j: int, n: int) threadsafe changes y
+extern "simd.h" def cyx_mul(x: list[f32], i: int, y: list[f32], j: int, n: int) threadsafe changes y
+extern "simd.h" def cyx_exp(x: list[f32], i: int, y: list[f32], j: int, n: int) threadsafe changes y
+extern "simd.h" def cyx_tanh(x: list[f32], i: int, y: list[f32], j: int, n: int) threadsafe changes y
+extern "simd.h" def cyx_gelu(x: list[f32], i: int, y: list[f32], j: int, n: int) threadsafe changes y
+extern "simd.h" def cyx_copy(x: list[f32], i: int, y: list[f32], j: int, n: int) threadsafe changes y
+extern "simd.h" def cyx_fill(v: f32, y: list[f32], j: int, n: int) threadsafe changes y
+extern "simd.h" def cyx_rows_dot(a: list[f32], p: int, step: int, rows: int, x: list[f32], i: int, n: int, out: list[f32], j: int) threadsafe changes out
+extern "simd.h" def cyx_rows_sum(w: list[f32], i: int, a: list[f32], p: int, step: int, rows: int, n: int, out: list[f32], j: int) threadsafe changes out
+extern "simd.h" def cyx_softmax(x: list[f32], i: int, n: int) threadsafe changes x
+extern "simd.h" def cyx_width() -> int threadsafe
 
 # ---------------------------------------------------------------- ranges
 

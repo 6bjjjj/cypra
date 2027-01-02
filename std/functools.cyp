@@ -36,8 +36,8 @@ def reduce(f, items, initial=_Missing()):
 
 # f with its first arguments and some keywords filled in: partial(int, base=2), partial(add, 1, c=5)
 def partial(f, *args, **keywords):
-    def call(*more, **kw): return f(*args, *more, **keywords, **kw)
-    return call
+    def _partial_call(*more, **kw): return f(*args, *more, **keywords, **kw)     # (threading knows the name: in Python there is none)
+    return _partial_call
 
 struct CacheInfo:
     hits: int

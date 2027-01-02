@@ -50,6 +50,9 @@ pub struct Bound {
 
 impl Checker {
     pub fn call(&mut self, fx: &mut Fx, f: &Expr, args: &[Arg], want: Option<Ty>, sp: Span) -> Res<TE> {
+        if matches!(&f.kind, EK::Attr(b, m) if matches!(m.as_str(), "update" | "setdefault" | "pop" | "popitem" | "clear" | "__setitem__" | "__delitem__") && self.own_dict(fx, b)) {
+            return Err(Self::dict_is_a_copy(f.span));
+        }
         if let (EK::Call(g, named), [Arg { name: None, star: false, .. }]) = (&f.kind, args) {
             let sym = match &g.kind {
                 EK::Name(n) if !fx.names.contains_key(n) => self.lookup(fx.module, n),
@@ -287,6 +290,20 @@ impl Checker {
     }
 
     pub fn call_value_args(&mut self, fx: &mut Fx, v: TE, args: Vec<CallArg>, sp: Span) -> Res<TE> {
+        // pick("a")(1, 2), jobs.pop()(): the type says which function it is, so the call does not need the value; what gives it is evaluated all the same, and first
+        let known = matches!(self.t.k(v.ty), TyK::Item(i) if { let it = &self.items[*i as usize]; it.callee.is_some() || it.top_level && it.bound.is_none() && it.captures.is_empty() });
+        let lead = if known { self.for_its_effect(&v) } else { vec![] };
+        let r = self.call_value_known(fx, v, args, sp)?;
+        Ok(self.wrap_pre(lead, r))
+    }
+
+    /// The statement that evaluates `v` when only its type is used; none if nobody can notice whether that happens.
+    pub fn for_its_effect(&self, v: &TE) -> Vec<TS> {
+        let idle = stmts::sure(v) || matches!(&v.k, TX::MakeItem(_, caps) if caps.iter().all(stmts::sure));
+        if idle { vec![] } else { vec![TS { k: SX::Expr(v.clone()), sp: v.sp }] }
+    }
+
+    fn call_value_known(&mut self, fx: &mut Fx, v: TE, args: Vec<CallArg>, sp: Span) -> Res<TE> {
         if self.is_py(v.ty) {
             return self.py_call(fx, v, None, args, sp);
         }
@@ -909,6 +926,13 @@ impl Checker {
                     Some(r) => self.resolve_type(r, module, &env)?,
                     None => UNIT,
                 };
+                for n in def.ext.iter().flat_map(|x| &x.changes) {
+                    if let Some(k) = def.params.iter().position(|p| p.name == *n) {
+                        if matches!(self.t.k(params[k]), TyK::Int(_) | TyK::F64 | TyK::F32 | TyK::Bool | TyK::Str | TyK::CStr) {
+                            return Err(Error::new(def.span, format!("'changes {n}' says nothing: {} is a value, and a C function gets a copy of it", self.t.show(params[k]))).hint("name only parameters with an address, a list, an object or a file"));
+                        }
+                    }
+                }
                 self.externs.push(ExternFn { def: def.clone(), params, ret });
                 self.extern_map.insert(def_key(def), self.externs.len() as u32 - 1);
                 self.externs.len() as u32 - 1
@@ -1020,6 +1044,18 @@ impl Checker {
         let env = self.class_env(m.owner);
 
         let t = Target { name: name.to_string(), params: m.def.params[1..].to_vec(), tparams: m.def.tparams.clone(), module: m.module, env, span: m.def.span, ready: HashMap::new(), modules: HashMap::new() };
+        // x.f(b=1): the versions of the method get their arguments by place
+        for n in args.iter().filter_map(|a| a.name.as_deref()).filter(|n| *n != "**" && !n.contains('$')) {
+            let place = |d: &FuncDef| d.params.iter().position(|p| p.name == n && !p.star && p.only != 3);
+            let Some(at) = place(&m.def) else { continue };
+            for k in self.below(c) {
+                let Some(d) = self.class_def(k).methods.iter().find(|x| x.name == name && !x.has_decorator("staticmethod")) else { continue };
+                if place(d).is_some_and(|i| i != at) {
+                    return Err(Error::new(sp, format!("'{n}' is given by name, and in {}.{name}() this parameter has another place", self.class_def(k).name)).note("this version of the method", d.span)
+                        .hint("give the parameters of all versions the same order, or pass the arguments without names"));
+                }
+            }
+        }
         let want_ret = m.def.ret.clone().zip(want);
         // an object of a generic class that takes another kind of value than before: box.add(Circle()), box.add(Square())
         let tparams = self.class_def(c).tparams.clone();
@@ -1429,6 +1465,13 @@ impl Checker {
                 // defaults exist before __init__ runs, which may already call methods of the subclass
                 let c = self;
                 let mut ds = vec![];
+                // (what an __init__ stores before it calls the one above must not be overwritten there)
+                for (k, f) in c.class_insts[ci].fields[..base].to_vec().iter().enumerate() {
+                    if !c.at_birth(f) { continue }
+                    let env = c.class_env(ty);
+                    let d = c.default_value(fx, f.default.as_ref().unwrap(), f.module, &env, Some(f.ty), "this field")?;
+                    ds.push((k as u32, d));
+                }
                 for (k, f) in rest.iter().enumerate() {
                     if f.late && f.default.is_none() {
                         continue; // set later, if at all

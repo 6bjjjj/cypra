@@ -12,10 +12,10 @@
 import shutil, os as _os
 import os.path as path
 
-extern def cys_tempdir() -> str
-extern def cys_random_u64() -> int
-extern def cys_exists(path: str) -> bool
-extern def cys_remove(path: str)
+extern def cys_tempdir() -> str threadsafe
+extern def cys_random_u64() -> int threadsafe
+extern def cys_exists(path: str) -> bool threadsafe
+extern def cys_remove(path: str) threadsafe
 
 def gettempdir() -> str: return cys_tempdir()
 

@@ -123,7 +123,7 @@ pub fn find(c: &mut Checker, known: &[InstId]) -> Found {
             }
         }, &mut |_| {});
     }
-    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), while_running: HashMap::new(), library: false, as_locals: HashMap::new(), apart: false, values: Some(values) };
+    let mut f = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), inside: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), while_running: HashMap::new(), library: false, as_locals: HashMap::new(), apart: false, strict: false, values: Some(values) };
     // every function that may run, callees first
     let (mut all, mut seen, mut calls): (Vec<InstId>, HashSet<InstId>, HashMap<InstId, Vec<InstId>>) = Default::default();
     for i in known {
@@ -370,7 +370,7 @@ impl Fx<'_> {
         if def.name == "cyb_append" {
             return false;
         }
-        def.ext.as_ref().is_some_and(|x| matches!(x.header.as_deref(), Some("simd.h" | "bits.h" | "math.h" | "b64.h")) || x.header.as_deref() == Some("re.h") && matches!(def.name.as_str(), "cyr_id" | "cyr_matches" | "cyr_pages" | "cyr_define")) && self.c.modules.iter().any(|m| m.is_std && m.file == def.span.file)
+        def.ext.as_ref().is_some_and(|x| matches!(x.header.as_deref(), Some("simd.h" | "bits.h" | "math.h" | "b64.h")) || x.header.as_deref() == Some("re.h") && matches!(def.name.as_str(), "cyr_id" | "cyr_matches" | "cyr_pages" | "cyr_define") || x.header.as_deref() == Some("html.h") && def.name == "cyh_escape") && self.c.modules.iter().any(|m| m.is_std && m.file == def.span.file)
     }
 
     fn refs(&mut self, t: Ty) -> bool {

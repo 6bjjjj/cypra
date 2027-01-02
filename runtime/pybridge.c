@@ -1763,8 +1763,8 @@ static bool find_library(const char* dir, const char* exe, char* out) {
 #else
 #define EXE_IN_DIR "%s%s/python3"
 #define LIST_SEP ':'
-static bool get_env(const char* name, char* out) { const char* v = getenv(name); *out = 0; return v && *v && set_path(out, "%s%s", v, ""); }
-static char* get_env_long(const char* name) { const char* v = getenv(name); return v ? strdup(v) : NULL; }
+static bool get_env(const char* name, char* out) { const char* v = cy_getenv(name); *out = 0; return v && *v && set_path(out, "%s%s", v, ""); }
+static char* get_env_long(const char* name) { const char* v = cy_getenv(name); return v ? strdup(v) : NULL; }
 static bool is_dir(const char* p) { struct stat s; return !stat(p, &s) && S_ISDIR(s.st_mode); }
 static bool is_file(const char* p) { struct stat s; return !stat(p, &s) && S_ISREG(s.st_mode); }
 static bool real_file(const char* p, char* out) {
@@ -2061,7 +2061,7 @@ static void set_env(const char* name, const char* value) { /* NULL removes it. F
   memcpy(&put, &p, sizeof p);
   put(n, value ? v : L"");
 #else
-  if (value) setenv(name, value, 1); else unsetenv(name);
+  cy_setenv(name, value);
 #endif
 }
 
@@ -2118,7 +2118,23 @@ static bool initialize(void) {
 /* sys.stdout and sys.stderr write into Cypra's buffer. Child processes write to the real streams, so the buffer is flushed first. */
 static const char setup_code[] =
   "import sys, io, os, atexit\n"
-  "def start(argv, exe, home, out, err, flush):\n"
+  "def start(argv, exe, home, out, err, flush, change):\n"
+#ifndef _WIN32
+  /* setenv() and unsetenv() of the C library move the table of the variables while other threads read it: see cy_setenv(). (A library in C that calls them itself cannot be helped.) */
+  "    def key(name):\n"
+  "        name = os.fsencode(name)\n"
+  "        if b'=' in name or not name: raise ValueError('illegal environment variable name')\n"
+  "        if b'\\0' in name: raise ValueError('embedded null byte')\n"
+  "        return name\n"
+  "    def putenv(name, value, /):\n"
+  "        value = os.fsencode(value)\n"
+  "        if b'\\0' in value: raise ValueError('embedded null byte')\n"
+  "        change(key(name), value)\n"
+  "    def unsetenv(name, /): change(key(name))\n"
+  "    os.putenv, os.unsetenv = putenv, unsetenv\n"
+  "    for table in (os.environ, os.environb):\n" /* (Python 3.8 keeps them there, too) */
+  "        if hasattr(table, 'putenv'): table.putenv, table.unsetenv = putenv, unsetenv\n"
+#endif
   "    sys.argv = argv\n"
   "    if not getattr(sys.flags, 'safe_path', False): sys.path.insert(0, '')\n"
   /* never this program: multiprocessing would start it again and again */
@@ -2183,6 +2199,16 @@ static void* flush_out(void* self, void* const* args, i64 n, void* names) {
   return new_ref(py._Py_NoneStruct);
 }
 
+#ifndef _WIN32
+static void* change_env(void* self, void* const* args, i64 n, void* names) { /* (name) or (name, value), both bytes */
+  (void)self; (void)names;
+  char* text[2] = { NULL, NULL };
+  for (i64 i = 0; i < MIN(n, 2); i++) { i64 len; if (py.PyBytes_AsStringAndSize(args[i], &text[i], &len)) return NULL; }
+  if (!text[0]) return NULL;
+  if (!cy_setenv(text[0], text[1])) return refuse(py.E_RuntimeError, "%.200s", "out of memory", 0, 0);
+  return new_ref(py._Py_NoneStruct);
+}
+#endif
 static void* function_of_setup(const char* name) { /* borrowed */
   void *k = made(py.PyUnicode_InternFromString(name)), *f = py.PyDict_GetItemWithError(module_dict, k);
   py.Py_DecRef(k);
@@ -2191,6 +2217,12 @@ static void* function_of_setup(const char* name) { /* borrowed */
 static void run_setup(const CyLoc* loc) {
   static PyDef out = { "write", write_out, METH_FASTCALL_KEYWORDS, NULL }, err = { "write", write_err, METH_FASTCALL_KEYWORDS, NULL },
                flush = { "flush", flush_out, METH_FASTCALL_KEYWORDS, NULL };
+#ifndef _WIN32
+  static PyDef change = { "change", change_env, METH_FASTCALL_KEYWORDS, NULL };
+  void* changes = made(py.PyCFunction_NewEx(&change, NULL, NULL));
+#else
+  void* changes = new_ref(py._Py_NoneStruct);
+#endif
   void* b = made(py.PyImport_ImportModule("builtins"));
   builtins = new_ref(py.PyModule_GetDict(b));
   fn_globals = made(py.PyObject_GetAttrString(b, "globals"));
@@ -2209,12 +2241,12 @@ static void run_setup(const CyLoc* loc) {
   void *exe = made(py.PyUnicode_DecodeUTF8(place.exe, (i64)strlen(place.exe), "surrogateescape"));
   void *home = made(py.PyUnicode_DecodeUTF8(place.home, (i64)strlen(place.home), "surrogateescape"));
   void* r = CALL(function_of_setup("start"), argv, exe, home, made(py.PyCFunction_NewEx(&out, NULL, NULL)), made(py.PyCFunction_NewEx(&err, NULL, NULL)),
-                 made(py.PyCFunction_NewEx(&flush, NULL, NULL)));
+                 made(py.PyCFunction_NewEx(&flush, NULL, NULL)), changes);
   if (!r) cy_py_fail(loc);
   py.Py_DecRef(r); py.Py_DecRef(argv); py.Py_DecRef(exe); py.Py_DecRef(home); py.Py_DecRef(b);
 }
 
-/* Runs first in cy_exit. Inside a callback the frames of Python are still on the stack, so there Python is not taken down. */
+/* Runs in cy_exit. Inside a callback the frames of Python are still on the stack, so there Python is not taken down. */
 static void shut_down(void) {
   if (state != RUNNING || !here()) return;
   py.PyErr_Clear();
@@ -2231,7 +2263,7 @@ static void shut_down(void) {
   release_queue();
   state = ENDING;
   cy_py_keep = NULL;
-  cy_heap_reset();
+  cy_heap_finish();
   release_queue();
   for (u32 i = 0; i < 3; i++) fixed[i].o = NULL;
   py.Py_FinalizeEx();

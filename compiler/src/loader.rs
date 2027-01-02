@@ -183,7 +183,9 @@ impl Loader {
             // a file inside of a package may be started on its own: look in the folders above it
             let start = std::fs::canonicalize(if self.root.as_os_str().is_empty() { Path::new(".") } else { &self.root }).unwrap_or_default();
             if name.contains('.') || !std_modules().iter().any(|m| m == name) {
-                places.extend(start.ancestors().skip(1).take(4).map(|p| p.to_path_buf()));
+                // (for a module that the library has, too, such as web.app, only the package that the program itself is in)
+                let (first, known) = (name.split('.').next().unwrap_or(name), std_source(name).is_some());
+                places.extend(start.ancestors().skip(1).take(4).filter(|p| !known || start.starts_with(p.join(first))).map(|p| p.to_path_buf()));
             }
         }
         // a program of several files may keep its Python names

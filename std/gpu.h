@@ -144,6 +144,11 @@ CY_ONE struct {
   bool shown;                  /* something is drawn with an array, or could be */
 } cyg;
 
+/* One thread works with the card; others may read arrays at the same time. What both look at (state, off, lost, issued, done, busy; `used` and `wrote` of a cell) is written with the
+   first of these, and read with the second by all that may run on another thread. */
+#define CYG_TELL(place, v) __atomic_store_n(&(place), (v), __ATOMIC_RELEASE)
+#define CYG_SEEN(place) __atomic_load_n(&(place), __ATOMIC_ACQUIRE)
+
 CYG_COLD CY_NORET void cyg_fail(const char* what) { cy_raise(CY_E_RUNTIME, NULL, "%s: %s", what, cygl_text); }
 
 static void cyg_drop(u32* b) { if (*b) { cygl_forget_buffer(*b); gl.DeleteBuffers(1, b); } *b = 0; }
@@ -177,9 +182,8 @@ static u32 cyg_plain(i64 bytes, const void* data) {
 }
 static i64 cygc_now(void) { /* nanoseconds */
 #ifdef _WIN32
-  static LARGE_INTEGER f;
-  LARGE_INTEGER t;
-  if (!f.QuadPart) QueryPerformanceFrequency(&f);
+  LARGE_INTEGER f, t;
+  QueryPerformanceFrequency(&f);
   QueryPerformanceCounter(&t);
   return (i64)((__int128)t.QuadPart * 1000000000 / f.QuadPart);
 #else
@@ -208,15 +212,17 @@ static void cyg_end(void) {
   if (cyg.watch) for (i32 i = 0; i < CYG_LINES; i++) cyg.err[16 + i * 16] = cyg.starts; /* a loop without an end has to stop now */
   cyg.watch = 0;
   if (cyg.state == 1 && !cyg.lost && cyg.thread == cygl_thread() && cygl_here() >= 0) gl.Finish();
-  cyg.state = -1;
+  CYG_TELL(cyg.state, -1);
 }
-static CY_COLD bool cyg_start_up(void) {
-  const char* e = getenv("CYPRA_GPU");
-  cyg.state = -1;
+static CY_COLD bool cyg_start_up(void) { /* one thread does it; the others work on the processor until the card is there, and afterwards, too */
+  if (CYG_DRAWS_TOO && !cy_on_main()) return false; /* (OpenGL belongs to the thread that draws) */
+  i32 asked = 0;
+  if (!__atomic_compare_exchange_n(&cyg.state, &asked, -1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return asked == 1;
+  const char* e = cy_getenv("CYPRA_GPU");
   cyg.thread = cygl_thread();
   cyg.must = cyg.always = e && *e == '1';
-  cyg.profile = getenv("CYPRA_GPU_PROFILE") != NULL;
-  cyg.slow = getenv("CYPRA_GPU_CAREFUL") != NULL;
+  cyg.profile = cy_getenv("CYPRA_GPU_PROFILE") != NULL;
+  cyg.slow = cy_getenv("CYPRA_GPU_CAREFUL") != NULL;
   if (e && *e == '0') { snprintf(cyg.why, sizeof cyg.why, "it is switched off by CYPRA_GPU=0"); return false; }
   if (cycu_start()) {
     cyg.has = CYG_LONG | CYG_LONG_ATOMIC | CYG_DOUBLE;
@@ -270,15 +276,16 @@ static CY_COLD bool cyg_start_up(void) {
     const char* card = gl.GetString(0x1F01);
     snprintf(cyg.why, sizeof cyg.why, "the processor is faster: %.0f against %.0f billion operations per second of %s", cygc.host * 1e-9, cygc.rate * 1e-9, card ? card : "the card");
   }
-  cyg.state = 1;
+  CYG_TELL(cyg.state, 1);
   atexit(cyg_end); /* after that of the context, so it runs before it */
   return true;
 }
 /* May this thread give work to the card now? */
 CY_INLINE bool cyg_on(void) {
-  if (CY_UNLIKELY(cyg.off || cyg.state < 0)) return false;
-  if (CY_UNLIKELY(!cyg.state) && !cyg_start_up()) return false;
-  return cyg.thread == cygl_thread() && !cyg.lost;
+  const i32 state = CYG_SEEN(cyg.state);
+  if (CY_UNLIKELY(state < 0 || CYG_SEEN(cyg.off))) return false;
+  if (CY_UNLIKELY(!state) && !cyg_start_up()) return false;
+  return cyg.thread == cygl_thread() && !CYG_SEEN(cyg.lost);
 }
 /* The context may have changed since the last call: a window was opened */
 CY_INLINE CyGlContext* cyg_context(void) {
@@ -318,7 +325,7 @@ CY_INLINE void cyg_errors(void) { if (CY_UNLIKELY(cyg.err && cyg.err[0])) cyg_ra
 
 /* From now on everything runs on the processor. What the card had not finished is gone; the program gets one error for that and can go on. */
 static CY_COLD void cyg_lose(void) {
-  cyg.lost = true;
+  CYG_TELL(cyg.lost, true);
   cyg.watch = 0;
   snprintf(cyg.why, sizeof cyg.why, "it has stopped working while the program ran: the system has reset it, or it was taken away");
 }
@@ -334,8 +341,8 @@ CYG_FN void cyg_mark(void) { /* a point that can be waited for */
   cyg.fence[cyg.fences++].upto = cyg.issued;
 }
 static __attribute__((noinline, unused)) void cyg_wait(u64 upto) {
-  if (upto <= cyg.done) return;
-  if (CY_UNLIKELY(cyg.lost)) return; /* nothing will come any more; the program has heard of it */
+  if (upto <= CYG_SEEN(cyg.done)) return;
+  if (CY_UNLIKELY(CYG_SEEN(cyg.lost))) return; /* nothing will come any more; the program has heard of it */
   if (cyg.thread != cygl_thread()) cy_raise(CY_E_RUNTIME, NULL, "the graphics card is still working on this array, and only the thread that started the loop can wait for it: call gpu.sync() there first");
   cyg_context();
   if (!cyg.fences || cyg.fence[cyg.fences - 1].upto < upto) cyg_mark();
@@ -351,7 +358,7 @@ static __attribute__((noinline, unused)) void cyg_wait(u64 upto) {
     cygl_say("the system has reset it, because a loop took longer than two seconds or because of an error in the driver");
     cyg_fail("the graphics card has stopped");
   }
-  cyg.done = cyg.fence[k].upto;
+  CYG_TELL(cyg.done, cyg.fence[k].upto);
   if (cyg.done >= cyg.watch_issue) { cyg.watch = 0; cyg.watch_cost = 0; }
   for (i32 i = 0; i <= k; i++) gl.DeleteSync(cyg.fence[i].sync);
   cyg.fences -= k + 1;
@@ -361,7 +368,7 @@ static __attribute__((noinline, unused)) void cyg_wait(u64 upto) {
 static void cyg_home(void);
 /* All work is done and every error has been raised */
 CYG_FN void cyg_sync(void) {
-  if (cyg.state != 1 || cyg.lost || cyg.thread != cygl_thread()) return;
+  if (CYG_SEEN(cyg.state) != 1 || CYG_SEEN(cyg.lost) || cyg.thread != cygl_thread()) return;
   if (cycu.on) cyg_wait(cyg.issued); /* what other threads want to read, they fetch themselves */
   else cyg_home();
   cyg_errors();
@@ -374,11 +381,11 @@ static void cyg_link(CygMem* m) { /* a start uses it */
   m->next = cyg.busy;
   m->link = &cyg.busy;
   if (m->next) m->next->link = &m->next;
-  cyg.busy = m;
+  CYG_TELL(cyg.busy, m);
 }
 static void cyg_unlink(CygMem* m) {
   if (!m->link) return;
-  *m->link = m->next;
+  CYG_TELL(*m->link, m->next);
   if (m->next) m->next->link = m->link;
   m->next = NULL;
   m->link = NULL;
@@ -522,28 +529,31 @@ static __attribute__((noinline, unused)) void cyg_move_in(CygMem* m, bool all) {
 }
 /* Ordinary code is going to read, or to read and write, the elements: waits for the loops that write, or use, this memory. */
 static __attribute__((noinline, unused)) void cyg_look_now(CygMem* m) {
-  if (CY_UNLIKELY(cycu.on && cyg.thread != cygl_thread() && (m->wrote & CYG_TWIN))) { cycu_fetch(m->o.name, m->bytes, m->o.map, &m->wrote); return; } /* it stays in the list of busy cells */
+  if (CY_UNLIKELY(cycu.on && cyg.thread != cygl_thread() && (CYG_SEEN(m->wrote) & CYG_TWIN))) { cycu_fetch(m->o.name, m->bytes, m->o.map, &m->wrote); return; } /* it stays in the list of busy cells */
   if (CY_UNLIKELY(cyg.thread != cygl_thread())) { /* another thread only waits; copies and notes are made by that of the card */
-    cyg_wait(m->wrote); /* with a copy due this is an error with the advice to call gpu.sync() */
+    cyg_wait(CYG_SEEN(m->wrote)); /* with a copy due this is an error with the advice to call gpu.sync() */
     return;
   }
-  cyg_wait(m->wrote & ~CYG_TWIN);
-  if (m->wrote & CYG_TWIN && !cyg.lost) {
+  cyg_wait(CYG_SEEN(m->wrote) & ~CYG_TWIN);
+  if (cycu.on) cycu_copies(true); /* another thread may be bringing the same numbers */
+  if (CYG_SEEN(m->wrote) & CYG_TWIN && !cyg.lost) {
     cyg_context();
     gl.GetNamedBufferSubData(m->o.name, 0, m->bytes, m->o.map);
   }
-  m->wrote = 0;
+  CYG_TELL(m->wrote, 0);
+  if (cycu.on) cycu_copies(false);
   if (!m->used) cyg_unlink(m);
   cyg_errors();
 }
 static __attribute__((noinline, unused)) void cyg_touch_now(CygMem* m) {
-  if (m->wrote) cyg_look_now(m);
+  if (CYG_SEEN(m->wrote)) cyg_look_now(m);
   if (CY_UNLIKELY(cyg.thread != cygl_thread())) {
-    if (m->used & CYG_TWIN && !m->wrote) { /* it stays in the list of busy cells, that does no harm */
-      m->blank = m->raw = false;
+    if (CYG_SEEN(m->used) & CYG_TWIN && !CYG_SEEN(m->wrote)) { /* it stays in the list of busy cells, that does no harm */
+      __atomic_store_n(&m->blank, false, __ATOMIC_RELAXED);
+      __atomic_store_n(&m->raw, false, __ATOMIC_RELAXED);
       __atomic_store_n(&m->stale, true, __ATOMIC_RELAXED);
       __atomic_store_n(&m->used, 0, __ATOMIC_RELEASE);
-    } else cyg_wait(m->used);
+    } else cyg_wait(CYG_SEEN(m->used));
     return;
   }
   m->blank = m->raw = false;
@@ -576,8 +586,8 @@ CYG_FN u64 cyg_told(void* cell, i64 i) {
   }
   return x;
 }
-CY_INLINE void cyg_look(void* cell) { CygMem* m = cell; if (CY_UNLIKELY(m->wrote != 0)) cyg_look_now(m); }
-CY_INLINE void cyg_touch(void* cell) { CygMem* m = cell; if (CY_UNLIKELY(m->used != 0)) cyg_touch_now(m); }
+CY_INLINE void cyg_look(void* cell) { CygMem* m = cell; if (CY_UNLIKELY(CYG_SEEN(m->wrote) != 0)) cyg_look_now(m); }
+CY_INLINE void cyg_touch(void* cell) { CygMem* m = cell; if (CY_UNLIKELY(CYG_SEEN(m->used) != 0)) cyg_touch_now(m); }
 /* The elements into a list that is there already */
 CYG_FN void cyg_get(void* cell, void* to, i64 bytes) {
   cyg_look(cell);
@@ -592,7 +602,7 @@ CYG_FN void cyg_put(void* cell, void* from, i64 bytes) {
 }
 /* In front of ordinary parallel loops, whose threads cannot wait for the card */
 CY_INLINE void cyg_settle(void) {
-  if (CY_UNLIKELY(cyg.busy != NULL || cyg.issued > cyg.done)) { cyg_sync(); if (cycu.on && !cyg.lost && cyg.thread == cygl_thread()) cyg_home(); }
+  if (CY_UNLIKELY(CYG_SEEN(cyg.busy) != NULL || CYG_SEEN(cyg.issued) > CYG_SEEN(cyg.done))) { cyg_sync(); if (CYG_SEEN(cyg.state) == 1 && cycu.on && !CYG_SEEN(cyg.lost) && cyg.thread == cygl_thread()) cyg_home(); }
 }
 
 /* Drawing with an array while loops run on the processor (CYPRA_GPU=0, gpu.use(False), OpenGL before 4.3): its twin gets the numbers as they are now */
@@ -688,7 +698,7 @@ static __attribute__((noinline, unused)) void cyg_give_back(CygLists* l) {
       cyg_context();
       for (i32 i = 0; i < n; i++) if (l->at[i].wrote) gl.CopyNamedBufferSubData(cyg.pool[l->at[i].part].twin, cyg.pool[l->at[i].part].name, 0, 0, l->at[i].bytes);
       gl.MemoryBarrier(0x4000);
-      cyg.issued++;
+      CYG_TELL(cyg.issued, cyg.issued + 1);
     }
     cyg_wait(cyg.issued);
     for (i32 i = 0; i < n; i++) if (l->at[i].wrote && CY_LEN(l->at[i].list)) {
@@ -782,8 +792,10 @@ static CY_COLD bool cyg_translate(CygProgram* p, i32 v) {
     const bool row = p->flat || (p->ways >> (v & 1) & 1);
     const u32 side = p->axes == 2 ? 16 : 4, one[3] = { row ? CYCU_GROUP : side, row ? 1 : side, row || p->axes == 2 ? 1 : side };
     const char* t = v >= 2 && p->ptx[v] ? p->ptx[v] : p->ptx[v & 1];
+    cycu_enter(); /* the list of programs moves, and another thread may start what is held back */
     p->gl[v] = t ? cycu_translate(t, cyg_slot(p), p->bufs + p->views + 1 + (p->sums > 0), CYG_HEAD + p->bufs + p->words, one) : 0;
     if (p->gl[v]) for (i32 i = 0; i < p->bufs && i < 32; i++) if (!(p->flags[i] & CYG_WRITE)) cycu.program[p->gl[v] - 1].reads |= 1u << i;
+    cycu_leave();
     if (!p->gl[v]) {
       if (cyg.must) cy_raise(CY_E_RUNTIME, p->loc, "the driver of the graphics card does not accept the loop of %s():\n%s", p->name, cygl_text);
       p->why = "the driver does not accept its text (CYPRA_GPU=1 shows what it says)";
@@ -802,7 +814,7 @@ static CY_COLD bool cyg_translate(CygProgram* p, i32 v) {
   const i32 first = cyg_slot(p), line = (i32)(strchr(text, '\n') - text);
   const i64 size = snprintf(source, (size_t)n + 128, "%.*s\n#define SLOT %d\n#define ROWS %d\n#define NEAR %s\n#define GROUP %d%s", line, text, first, v < 2, cygc.collect ? "true" : "false", block ? CYGC_BLOCK : cygc.group, text + line);
   char file[800];
-  const bool cache = gl.ProgramBinary && gl.GetProgramBinary && !getenv("CYPRA_GPU_NO_CACHE") && cyg_cache_file(file, sizeof file, source, "bin");
+  const bool cache = gl.ProgramBinary && gl.GetProgramBinary && !cy_getenv("CYPRA_GPU_NO_CACHE") && cyg_cache_file(file, sizeof file, source, "bin");
   u32 q = cache ? cyg_cached(file) : 0;
   if (!q) {
     const i64 c = cygl_here();
@@ -1056,7 +1068,7 @@ CYG_FN void cyg_run(CygCall* c, i64 n0, i64 n1, i64 n2) {
     const u32 x = c->w[CYG_HEAD + i];
     if (x / 2 > p->peak[i] + 32) { p->peak[i] = x; p->cost = 0; }
   }
-  cyg.issued++;
+  CYG_TELL(cyg.issued, cyg.issued + 1);
   p->calls++;
   p->items += (u64)items;
   /* About 40 ms of work are given to the card at once: the system resets one that is busy for two seconds, and the screen stands still so long. */
@@ -1114,8 +1126,8 @@ CYG_FN void cyg_run(CygCall* c, i64 n0, i64 n1, i64 n2) {
   if (steps) cycu_written(p->steps, to, small);
   for (i32 i = 0; i < bufs; i++) if (c->mem[i]) {
     CygMem* m = c->mem[i];
-    m->used = cyg.issued | (m->twin ? CYG_TWIN : 0);
-    if (p->flags[i] & CYG_WRITE) m->wrote = m->used;
+    CYG_TELL(m->used, cyg.issued | (m->twin ? CYG_TWIN : 0));
+    if (p->flags[i] & CYG_WRITE) CYG_TELL(m->wrote, m->used);
   }
   if (p->sums) {
     cyg_wait(cyg.issued);
@@ -1159,7 +1171,7 @@ CYG_FN f64 cyg_number(i64 what) {
 static CY_COLD bool cyg_kept_file(char* file, size_t n, i64 what) {
   char text[80];
   snprintf(text, sizeof text, "kept 2, %lld, %d", (long long)what, cygc.group);
-  return !getenv("CYPRA_GPU_NO_CACHE") && cyg_cache_file(file, n, text, "card");
+  return !cy_getenv("CYPRA_GPU_NO_CACHE") && cyg_cache_file(file, n, text, "card");
 }
 CYG_FN f64 cyg_kept(i64 what) {
   char file[800];
@@ -1191,7 +1203,7 @@ CYG_FN CyR cyg_processor(void) {
 }
 /* All loops go to the card, also where the processor would be faster: for tests */
 CYG_FN bool cyg_all(bool on) { const bool old = cyg_on() && cyg.always; cyg.always = on; return old; }
-CYG_FN bool cyg_switch(bool on) { const bool old = !cyg.off; if (!on) cyg_settle(); cyg.off = !on; return old; }
+CYG_FN bool cyg_switch(bool on) { const bool old = !cyg.off; if (!on) cyg_settle(); CYG_TELL(cyg.off, !on); return old; }
 /* What the functions for shaders mean on the processor */
 CYG_FN void cyg_discard(void) {}
 CYG_FN f32 cyg_dfdx(f32 x) { (void)x; return 0; }

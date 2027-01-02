@@ -65,7 +65,9 @@ static bool cycu_ok(i32 r) {
   }
   return false;
 }
-static CycuBuf* cycu_buf(u32 n) { return &cycu.buf[n < cycu.bufs ? n : 0]; }
+static void cycu_enter(void);
+static void cycu_leave(void);
+static CycuBuf* cycu_buf(u32 n) { return &cycu.buf[n < __atomic_load_n(&cycu.bufs, __ATOMIC_RELAXED) ? n : 0]; }
 
 static u32 CYGL_API cycu_GetError(void) { const u32 e = cycu.error; cycu.error = 0; return e; }
 static const char* CYGL_API cycu_GetString(u32 what) { return what == 0x1F00 ? "NVIDIA Corporation" : what == 0x1F01 ? cycu.name : cycu.version; }
@@ -74,14 +76,16 @@ static void CYGL_API cycu_CreateBuffers(i32 n, u32* out) {
     if (cycu.free_bufs) { out[i] = cycu.free_buf[--cycu.free_bufs]; continue; }
     if (cycu.bufs >= cycu.buf_cap) {
       const u32 cap = cycu.buf_cap ? cycu.buf_cap * 2 : 256;
+      cycu_enter(); /* the list moves: see cycu_fetch */
       CycuBuf* b = realloc(cycu.buf, cap * sizeof *b);
-      if (!b) { cycu.error = 0x505; out[i] = 0; continue; }
+      if (!b) { cycu_leave(); cycu.error = 0x505; out[i] = 0; continue; }
       memset(b + cycu.buf_cap, 0, (cap - cycu.buf_cap) * sizeof *b);
       cycu.buf = b;
       cycu.buf_cap = cap;
       if (!cycu.bufs) cycu.bufs = 1;
+      cycu_leave();
     }
-    out[i] = cycu.bufs++;
+    out[i] = __atomic_fetch_add(&cycu.bufs, 1, __ATOMIC_RELAXED);
   }
 }
 static bool cycu_room(void** list, i32* cap, i32 n, size_t size) { /* for one element more */
@@ -458,7 +462,7 @@ static CY_COLD u32 cycu_translate(const char* text, i32 first, i32 params, i32 w
 
 /* Is there a card of NVIDIA, and does its driver know CUDA? Then the table `gl` belongs to it from now on. */
 static CY_COLD bool cycu_start(void) {
-  const char* way = getenv("CYPRA_GPU_WAY");
+  const char* way = cy_getenv("CYPRA_GPU_WAY");
   if (CYG_DRAWS_TOO || cygl_last->used || (way && !strcmp(way, "opengl"))) return false;
 #ifdef _WIN32
   HMODULE dll = LoadLibraryA("nvcuda.dll");
@@ -479,7 +483,7 @@ static CY_COLD bool cycu_start(void) {
   size_t memory = 0;
   if (best < 0 || cycu.cuDevicePrimaryCtxRetain(&cycu.context, best) || cycu.cuCtxSetCurrent(cycu.context) || cycu.cuDeviceTotalMem_v2(&memory, best)) return false;
   cycu.cuDeviceGetName(cycu.name, sizeof cycu.name, best);
-  const char* piece = getenv("CYPRA_CUDA_PIECE"); /* for measuring: how many bytes the L2 asks for at a time */
+  const char* piece = cy_getenv("CYPRA_CUDA_PIECE"); /* for measuring: how many bytes the L2 asks for at a time */
   if (piece) cycu.cuCtxSetLimit(5, (size_t)atoi(piece));
   cycu.cuDriverGetVersion(&version);
   cycu.cuDeviceGetAttribute(&clock, 13, best);
@@ -499,9 +503,9 @@ static CY_COLD bool cycu_start(void) {
   CYCU_PUT(GetGraphicsResetStatus) CYCU_PUT(CreateQueries) CYCU_PUT(DeleteQueries) CYCU_THEN(QueryCounter) CYCU_PUT(GetQueryObjectui64v)
 #undef CYCU_PUT
 #undef CYCU_THEN
-  const char* steps = getenv("CYPRA_PTX_STEPS");
+  const char* steps = cy_getenv("CYPRA_PTX_STEPS");
   cycu_held.off = steps && !strcmp(steps, "off");
-  const char* own = getenv("CYPRA_PTX_OWN");
+  const char* own = cy_getenv("CYPRA_PTX_OWN");
   cycu_own.off = own && !strcmp(own, "off");
   cycu_own.patient = own && !strcmp(own, "patient");
   /* a context as the rest knows it */
@@ -519,26 +523,29 @@ static CY_COLD bool cycu_start(void) {
   cygc.host = cygc_host_rate();
   return true;
 }
-/* Another thread needs numbers that are only on the card */
-static CY_COLD void cycu_fetch(u32 name, i64 bytes, void* to, u64* wrote) {
+/* One thread at a time brings numbers from the card into the memory of an array */
+static void cycu_copies(bool begin) {
 #ifdef _WIN32
   static SRWLOCK lock = SRWLOCK_INIT;
-  AcquireSRWLockExclusive(&lock);
+  if (begin) AcquireSRWLockExclusive(&lock); else ReleaseSRWLockExclusive(&lock);
 #else
-  pthread_mutex_lock(&cycu_lock);
+  if (begin) pthread_mutex_lock(&cycu_lock); else pthread_mutex_unlock(&cycu_lock);
 #endif
+}
+/* Another thread needs numbers that are only on the card */
+static CY_COLD void cycu_fetch(u32 name, i64 bytes, void* to, u64* wrote) {
+  cycu_copies(true);
   bool ok = true;
   if (__atomic_load_n(wrote, __ATOMIC_ACQUIRE)) {
     ok = !cycu.cuCtxSetCurrent(cycu.context);
     if (ok) cycu_first(); /* the last loops may still be held back */
-    ok = ok && !cycu.cuMemcpyDtoH_v2(to, cycu_buf(name)->at, (size_t)bytes);
+    cycu_enter();
+    const u64 at = cycu_buf(name)->at;
+    cycu_leave();
+    ok = ok && !cycu.cuMemcpyDtoH_v2(to, at, (size_t)bytes);
     if (ok) __atomic_store_n(wrote, 0, __ATOMIC_RELEASE);
   }
-#ifdef _WIN32
-  ReleaseSRWLockExclusive(&lock);
-#else
-  pthread_mutex_unlock(&cycu_lock);
-#endif
+  cycu_copies(false);
   if (!ok) cy_raise(CY_E_RUNTIME, NULL, "the graphics card has stopped");
 }
 #endif

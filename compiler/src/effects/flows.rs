@@ -66,6 +66,23 @@ impl Objs {
         }
         new
     }
+    /// Adds the others 64 at a time. Those that are new, here or in `open` (when there is one), go into `todo`, the lowest first.
+    fn join_new(&mut self, v: &Objs, mut open: Option<&mut Objs>, todo: &mut Vec<u32>) {
+        for (k, b) in v.0.iter().enumerate().filter(|x| *x.1 != 0) {
+            let mut new = 0;
+            for x in std::iter::once(&mut *self).chain(open.as_deref_mut()) {
+                if k >= x.0.len() {
+                    x.0.resize(k + 1, 0);
+                }
+                new |= b & !x.0[k];
+                x.0[k] |= b;
+            }
+            while new != 0 {
+                todo.push(k as u32 * 64 + new.trailing_zeros());
+                new &= new - 1;
+            }
+        }
+    }
     fn and(&self, v: &Objs) -> Objs {
         Objs(self.0.iter().zip(&v.0).map(|(a, b)| a & b).collect())
     }
@@ -164,26 +181,16 @@ impl Flows {
         let mut todo: Vec<u32> = v.iter().collect();
         if !self.any_stands {
             while let Some(o) = todo.pop() {
-                for x in self.inside[o as usize].iter() {
-                    if v.put(x) {
-                        todo.push(x);
-                    }
-                }
+                v.join_new(&self.inside[o as usize], None, &mut todo);
             }
         } else {
             let mut open = if outside { v.clone() } else { Objs::default() };
             while let Some(o) = todo.pop() {
                 let here = open.has(o);
                 let through = here || self.known.has(o) && matches!(self.info[o as usize].0, Birth::Made(..));
-                let mut go = |x: u32, through: bool| {
-                    let new = v.put(x);
-                    if through && open.put(x) || new {
-                        todo.push(x);
-                    }
-                };
-                self.inside[o as usize].iter().for_each(|x| go(x, through));
+                v.join_new(&self.inside[o as usize], through.then_some(&mut open), &mut todo);
                 if here {
-                    self.stands_for[o as usize].iter().for_each(|x| go(x, true));
+                    v.join_new(&self.stands_for[o as usize], Some(&mut open), &mut todo);
                 }
             }
         }
@@ -443,6 +450,7 @@ impl Fx<'_> {
     }
 
     fn all_marks(&mut self, f: &mut Flows, parts: &Parts, when: &When, copies: &HashSet<*const TE>) {
+        // SAFETY: as in flows()
         for (i, es, ss) in parts {
             f.memo.clear();
             let gen = self.c.insts[*i as usize].is_gen;
@@ -798,6 +806,7 @@ impl Fx<'_> {
                 }
                 v
             }
+            TX::Op("list.ptr", a) => self.value(f, i, &a[0]),
             TX::CallFn(..) => {
                 let mut v = self.only(f, &f.read(Node::Top), e.ty);
                 v.join(&self.made(f, made, e.ty));
@@ -1067,7 +1076,16 @@ impl Fx<'_> {
             TX::ItemFnLater(x, _) => self.to_top(f, i, x),
             TX::CallFn(x, a) => std::iter::once(&**x).chain(a).for_each(|x| self.to_top(f, i, x)),
             // (a C function keeps nothing, but it may put a part of one argument into another one)
-            TX::CallExtern(_, a) => self.each_other(f, i, a),
+            TX::CallExtern(_, a) => {
+                // (it may put objects into objects; at an address there are only numbers)
+                let b: Vec<&TE> = a.iter().filter(|x| !matches!(self.c.t.k(x.ty), TyK::Ptr)).collect();
+                self.each_other(f, i, &b);
+                for x in a {
+                    if !self.functions_in(x.ty).is_empty() {
+                        self.to_top(f, i, x);
+                    }
+                }
+            }
             TX::MakeItem(it, a) => {
                 for x in a {
                     let v = self.value(f, i, x);
@@ -1095,7 +1113,7 @@ impl Fx<'_> {
                         self.put(f, &to, &v);
                     }
                 } else if !regions::only_reads(n) && !CHANGES_NOTHING.contains(n) {
-                    self.each_other(f, i, a);
+                    self.each_other(f, i, &a.iter().collect::<Vec<_>>());
                 }
                 a.iter().for_each(|x| self.unseen(f, i, x, made));
             }
@@ -1117,8 +1135,8 @@ impl Fx<'_> {
         }
     }
     /// Each argument may get the objects of the others.
-    fn each_other(&mut self, f: &mut Flows, i: InstId, a: &[TE]) {
-        let v = self.values(f, i, &a.iter().collect::<Vec<_>>());
+    fn each_other(&mut self, f: &mut Flows, i: InstId, a: &[&TE]) {
+        let v = self.values(f, i, a);
         for (k, to) in v.iter().enumerate() {
             let mut more = Objs::default();
             v.iter().enumerate().filter(|(m, _)| *m != k).for_each(|(_, x)| {
@@ -1271,12 +1289,11 @@ impl Fx<'_> {
             // it may be any function that is used as a value: its parameters get whatever Top has, and so do these arguments
             TX::CallFn(..) => {}
             TX::CallExtern(k, a) => {
-                let name = self.c.externs[*k as usize].def.name.clone();
-                if name.starts_with("cy") {
-                    for (k, x) in a.iter().enumerate() {
-                        if matches!(self.c.t.k(x.ty), TyK::List(_)) && c_changes(&name, k) {
-                            self.mark(f, i, x, Some(x.ty));
-                        }
+                for (n, x) in a.iter().enumerate() {
+                    let l = behind(x).unwrap_or(x);
+                    if self.mutable(l.ty) && self.c.c_changes(*k, n) {
+                        let ty = self.written_by_c(l.ty).1;
+                        self.mark(f, i, l, ty);
                     }
                 }
             }

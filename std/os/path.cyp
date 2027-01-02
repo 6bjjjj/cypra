@@ -4,17 +4,17 @@
 #     path.join("data", "in.txt")       # data\in.txt on Windows, data/in.txt elsewhere
 #     path.splitext("a/b.tar.gz")       # ("a/b.tar", ".gz")
 #
-extern def cys_platform() -> str
-extern def cys_exists(path: str) -> bool
-extern def cys_isfile(path: str) -> bool
-extern def cys_isdir(path: str) -> bool
-extern def cys_filesize(path: str) -> int
-extern def cys_stat(path: str, follow: bool, must: bool, numbers: list[int]) -> int
-extern def cys_readlink(path: str) -> str
-extern def cys_finalpath(path: str) -> str
-extern def cys_cwd() -> str
-extern def cys_abspath(path: str) -> str
-extern def cys_getenv(name: str) -> str?
+extern def cys_platform() -> str threadsafe
+extern def cys_exists(path: str) -> bool threadsafe
+extern def cys_isfile(path: str) -> bool threadsafe
+extern def cys_isdir(path: str) -> bool threadsafe
+extern def cys_filesize(path: str) -> int threadsafe
+extern def cys_stat(path: str, follow: bool, must: bool, numbers: list[int]) -> int threadsafe changes numbers
+extern def cys_readlink(path: str) -> str threadsafe
+extern def cys_finalpath(path: str) -> str threadsafe
+extern def cys_cwd() -> str threadsafe
+extern def cys_abspath(path: str) -> str threadsafe
+extern def cys_getenv(name: str) -> str? threadsafe
 
 _WIN = cys_platform() == "windows"
 _SEPS = "\\/" if _WIN else "/"

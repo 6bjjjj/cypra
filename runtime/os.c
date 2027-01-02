@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <mstcpip.h>
 #include <winioctl.h>
+#include <time.h>
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 2
 #endif
@@ -47,7 +48,9 @@ typedef const wchar_t* OsPath;
 #include <signal.h>
 #include <spawn.h>
 #include <termios.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
@@ -119,6 +122,16 @@ typedef pthread_mutex_t Lock;
 
 /* Python's wording, number and class for the usual errors, so that messages do not depend on the platform or its language. */
 typedef struct Failure { int number; CyExcKind kind; const char* text; } Failure;
+#ifndef _WIN32
+static CY_COLD void error_words(int e, char to[256]) { /* strerror() may write all its answers into one place */
+#ifdef __GLIBC__
+  const char* s = strerror_r(e, to, 256);
+  if (s != to) snprintf(to, 256, "%s", s);
+#else
+  if (strerror_r(e, to, 256)) snprintf(to, 256, "Unknown error %d", e);
+#endif
+}
+#endif
 static CY_COLD Failure failure(u32 e, char buf[256]) {
 #ifdef _WIN32
   static const struct { u32 code; Failure f; } known[] = {
@@ -165,7 +178,7 @@ static CY_COLD Failure failure(u32 e, char buf[256]) {
     { ENOENT, CY_E_FILENOTFOUND }, { EACCES, CY_E_PERMISSION }, { EPERM, CY_E_PERMISSION }, { EEXIST, CY_E_EXISTS }, { EISDIR, CY_E_ISDIR }, { ENOTDIR, CY_E_NOTDIR },
     { ECONNREFUSED, CY_E_REFUSED }, { ECONNRESET, CY_E_RESET }, { ECONNABORTED, CY_E_RESET }, { EPIPE, CY_E_PIPE }, { ETIMEDOUT, CY_E_TIMEOUT },
   };
-  snprintf(buf, 256, "%s", strerror((int)e));
+  error_words((int)e, buf);
   for (size_t i = 0; i < sizeof known / sizeof *known; i++) if (known[i].code == (int)e) return (Failure){ (int)e, known[i].kind, buf };
   return (Failure){ (int)e, CY_E_OS, buf };
 #endif
@@ -415,7 +428,8 @@ static bool patience_over(i64 ms, i64 ran) { return ms >= PATIENCE_MOST || (ran 
 u32 cy_signals;
 static const void* main_thread; /* its cy_th */
 static bool signals_over;
-static u8 signal_use[SIGNALS];  /* 0 the usual, 1 ignored, 2 a function */
+static u8 signal_uses[SIGNALS]; /* 0 the usual, 1 ignored, 2 a function; the main thread writes it */
+static int signal_use(int n) { return __atomic_load_n(&signal_uses[n], __ATOMIC_RELAXED); }
 static CyClosure* signal_call;  /* def call(number), of the module signal, which keeps it reachable */
 
 bool cy_on_main(void) { return (const void*)&cy_th == main_thread; }
@@ -464,8 +478,8 @@ static DWORD WINAPI signal_watcher(void* bit) {
 /* Windows calls this on a thread of its own, but the next event only when it has returned. After the window was closed the program ends when it returns. */
 static BOOL WINAPI on_console(DWORD what) {
   const bool closes = what != CTRL_C_EVENT && what != CTRL_BREAK_EVENT;
-  const int n = what != CTRL_C_EVENT && signal_use[SIGBREAK] ? SIGBREAK : SIGINT;
-  if (signal_use[n] == 1) return TRUE;
+  const int n = what != CTRL_C_EVENT && signal_use(SIGBREAK) ? SIGBREAK : SIGINT;
+  if (signal_use(n) == 1) return TRUE;
   const u32 bit = 1u << n, old = signals_over ? bit : __atomic_fetch_or(&cy_signals, bit, __ATOMIC_ACQ_REL);
   if (old & bit) signal_end();
   SetEvent(signal_event);
@@ -562,16 +576,17 @@ void cy_signal_answer(void) {
   for (u32 s; (s = __atomic_load_n(&cy_signals, __ATOMIC_ACQUIRE)); ) {
     const int n = __builtin_ctz(s);
     if (!(__atomic_and_fetch(&cy_signals, ~(1u << n), __ATOMIC_ACQ_REL))) signals_rest();
-    if (signal_use[n] == 2 && signal_call) {
+    if (signal_use(n) == 2 && signal_call) {
       cy_regions_close(); /* what the function makes may stay longer than what is around this place */
+      cy_th.others++;
       ((void (*)(void*, i64))signal_call->code)(signal_call->env, n);
     }
-    else if (signal_use[n] != 1) cy_raise(CY_E_INTERRUPT, NULL, "%s", "");
+    else if (signal_use(n) != 1) cy_raise(CY_E_INTERRUPT, NULL, "%s", "");
   }
 }
 bool cy_signal_throws(void) {
   const u32 s = __atomic_load_n(&cy_signals, __ATOMIC_ACQUIRE);
-  return s && !signal_use[__builtin_ctz(s)];
+  return s && !signal_use(__builtin_ctz(s));
 }
 /* For the module signal. use: 0 the usual, 1 ignore, 2 call the function */
 void cys_signal_function(void* call) { signal_call = call; }
@@ -581,36 +596,39 @@ void cys_signal_use(i64 n, i64 use) {
   if (n == SIGKILL || n == SIGSTOP) cy_raise(CY_E_OS, NULL, "[Errno 22] Invalid argument");
 #endif
   if (!cy_on_main()) cy_raise(CY_E_VALUE, NULL, "signal only works in main thread of the main interpreter");
-  signal_use[n] = (u8)use;
+  __atomic_store_n(&signal_uses[n], (u8)use, __ATOMIC_RELAXED);
   signal_set((int)n, (int)use);
 }
 /* For the scheduler of fibers, which waits for all of them: has the main thread to answer something? */
 bool cys_signal_waits(void) { return signals_wait(); }
 /* Ctrl+C, when it would raise KeyboardInterrupt: the caller does something else instead */
 bool cys_signal_take(void) {
-  if (!signals_wait() || signal_use[SIGINT] || !(__atomic_load_n(&cy_signals, __ATOMIC_ACQUIRE) >> SIGINT & 1)) return false;
+  if (!signals_wait() || signal_use(SIGINT) || !(__atomic_load_n(&cy_signals, __ATOMIC_ACQUIRE) >> SIGINT & 1)) return false;
   if (!__atomic_and_fetch(&cy_signals, ~(1u << SIGINT), __ATOMIC_ACQ_REL)) signals_rest();
   return true;
 }
 /* Are there functions for signals? Then a program in which everybody waits is no deadlock. */
 bool cys_signal_functions(void) {
-  for (int i = 0; i < SIGNALS; i++) if (signal_use[i] == 2) return true;
+  for (int i = 0; i < SIGNALS; i++) if (signal_use(i) == 2) return true;
   return false;
 }
 void cys_signal_answer(void) { if (signals_wait()) cy_signal_answer(); }
-/* The program sends itself a signal, as signal.raise_signal() does. */
+/* The program sends itself a signal, as signal.raise_signal() does. The main thread answers it, whichever thread has sent it. */
 void cys_signal_raise(i64 n) {
 #ifdef _WIN32
-  if (n == SIGINT || (n == SIGBREAK && signal_use[SIGBREAK] == 2)) {
-    if (signal_use[n] == 1) return;
-    __atomic_fetch_or(&cy_signals, 1u << n, __ATOMIC_ACQ_REL);
-  } else {
-    if (n > 0 && n < SIGNALS && signal_use[n] == 1) return;
-    if (n > 0 && n < SIGNALS && signal_use[n] == 2) __atomic_fetch_or(&cy_signals, 1u << n, __ATOMIC_ACQ_REL);
-    else { cy_out_flush(); TerminateProcess(GetCurrentProcess(), 3); }
+  const int use = n > 0 && n < SIGNALS ? signal_use((int)n) : 0;
+  if (use == 1) return;
+  if (n != SIGINT && use != 2) { cy_out_flush(); TerminateProcess(GetCurrentProcess(), 3); }
+  const u32 bit = 1u << n, old = __atomic_fetch_or(&cy_signals, bit, __ATOMIC_ACQ_REL);
+  if (!cy_on_main() && !(old & bit)) {
+    SetEvent(signal_event);
+    HANDLE t = CreateThread(NULL, 1 << 16, signal_watcher, (void*)(uintptr_t)bit, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (t) CloseHandle(t);
   }
 #else
-  if (raise((int)n)) fail_os(os_error(), NULL);
+  /* (the other threads have blocked it: there it would wait for ever) */
+  const int e = cy_on_main() ? (raise((int)n) ? os_error() : 0) : pthread_kill(main_id, (int)n);
+  if (e) fail_os((u32)e, NULL);
 #endif
   if (SIGNALLED()) cy_signal_answer();
 }
@@ -662,7 +680,7 @@ static i64 read_fd(Reader* r, char* dst, i64 n) {
   DWORD got;
   u32 e;
   for (;;) {
-    __atomic_store_n(&main_reads, waits, __ATOMIC_SEQ_CST); /* on_console() ends the call */
+    if (waits) __atomic_store_n(&main_reads, 1, __ATOMIC_SEQ_CST); /* on_console() ends the call */
     const bool ok = !(waits && SIGNALLED()) && ReadFile(r->fd, dst, (DWORD)MIN(n, 1 << 30), &got, NULL);
     e = os_error();
     if (waits) __atomic_store_n(&main_reads, 0, __ATOMIC_SEQ_CST);
@@ -874,7 +892,7 @@ void cy_out_flush(void) {
 
 /* ------------------------------------------------------------------ standard input */
 
-static struct { Reader r; Lock lock; bool ended; } in = { .r = { .fd = NO_FD, .is_stdin = true }, .lock = LOCK_INIT };
+static struct { Reader r; Lock lock; } in = { .r = { .fd = NO_FD, .is_stdin = true }, .lock = LOCK_INIT };
 
 /* No text at the end and after an error */
 static CyS input_line(Reader* r) {
@@ -882,7 +900,7 @@ static CyS input_line(Reader* r) {
   i64 n = r->fd == NO_FD ? 0 : next_line(r, ends), len = n;
   if (!n || r->err) return CY_S_NONE;
   const char* p = r->buf + r->pos;
-  in.ended = p[len - 1] == '\n' || (ends == ANY_END && p[len - 1] == '\r');
+  cy_th.line_ended = p[len - 1] == '\n' || (ends == ANY_END && p[len - 1] == '\r');
   if (p[len - 1] == '\n') len--;
   if (ends == ANY_END && len && p[len - 1] == '\r') len--;
   CyS s = text_new(p, len, 0);
@@ -904,8 +922,12 @@ CY_TEXT_FN(cy_input, CY_S(prompt), CY_V(const CyLoc*, loc)) {
   return s;
 }
 
-/* Had the last line of input() an end? Only the last line of all may have none. */
-bool cys_input_ended(void) { return in.ended; }
+/* Had the last line that this thread got from input() an end? Only the last line of all may have none. */
+bool cys_input_ended(void) { return cy_th.line_ended; }
+/* json: has this program made a document out of a dict whose keys are no texts? (What another thread has made comes through a channel or a lock, which is order enough.) */
+static int number_keys;
+void cys_json_keyed(void) { __atomic_store_n(&number_keys, 1, __ATOMIC_RELAXED); }
+bool cys_json_has_keyed(void) { return __atomic_load_n(&number_keys, __ATOMIC_RELAXED); }
 
 /* A line that is typed without being shown, for getpass. Without a terminal it is an ordinary line. */
 static void show_prompt(const char* p, i64 n) {
@@ -916,7 +938,9 @@ static void show_prompt(const char* p, i64 n) {
 #endif
 }
 CYS_TEXT_FN(cys_read_hidden, (CyS prompt), (prompt)) {
+  static Lock one = LOCK_INIT; /* there is one terminal: a second caller would take the silent one for the usual state */
   cy_out_flush();
+  lock(&one);
   bool shown = true;
 #ifdef _WIN32
   HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
@@ -942,6 +966,7 @@ CYS_TEXT_FN(cys_read_hidden, (CyS prompt), (prompt)) {
 #endif
     show_prompt("\n", 1);
   }
+  unlock(&one);
   if (!cy_s_has(s)) cy_throw(e.exc, NULL);
   return s;
 }
@@ -1396,11 +1421,12 @@ i64 cys_time_ns(void) {
 }
 f64 cys_time_mono(void) { return (f64)cys_time_ns() / 1e9; }
 
-bool (*cy_sleep_hook)(f64 seconds);
+bool (*cy_sleep_hook)(f64 seconds); /* this and cy_socket_hook are set once, maybe while other threads run */
 static void sleep_here(f64 seconds);
 void cys_sleep(f64 seconds) {
   if (!(seconds >= 0)) cy_raise(CY_E_VALUE, NULL, "sleep length must be non-negative");
-  if (CY_UNLIKELY(cy_sleep_hook != NULL) && cy_sleep_hook(seconds)) return;
+  bool (*hook)(f64) = __atomic_load_n(&cy_sleep_hook, __ATOMIC_ACQUIRE);
+  if (CY_UNLIKELY(hook != NULL) && hook(seconds)) return;
   sleep_here(seconds);
 }
 /* False when it ends early because the main thread has a signal to answer */
@@ -1432,6 +1458,63 @@ static void sleep_here(f64 seconds) {
     seconds = end - cys_time_mono();
   }
 }
+#ifndef _WIN32
+/* setenv() of the C library moves the table of the variables and frees the old one, while another thread may be reading it: in getenv(), or inside of getaddrinfo(), localtime_r() or a
+   driver, where no lock of ours helps. So changes are made here, one at a time, and a table that was in use is never freed: each new one is twice as large. The texts stay, too, as they do
+   with setenv(). Readers of ours take the lock, so they see every variable while another one is removed. */
+static Lock env_lock = LOCK_INIT;
+static char** env_find(const char* name, size_t n) { /* with the lock */
+  for (char** e = environ; e && *e; e++) if (!strncmp(*e, name, n) && (*e)[n] == '=') return e;
+  return NULL;
+}
+static char** env_copy(size_t room) { /* with the lock: with this many free places, and the end */
+  size_t n = 0;
+  while (environ && environ[n]) n++;
+  char** t = calloc(n + room + 1, sizeof *t);
+  if (t && n) memcpy(t, environ, n * sizeof *t);
+  return t;
+}
+const char* cy_getenv(const char* name) { /* NULL when it is not set; the text stays */
+  const size_t n = strlen(name);
+  lock(&env_lock);
+  char** e = env_find(name, n);
+  const char* v = e ? *e + n + 1 : NULL;
+  unlock(&env_lock);
+  return v;
+}
+bool cy_setenv(const char* name, const char* value) { /* NULL removes it. False: no memory */
+  static char** ours;
+  static size_t places; /* of `ours`, without that of the end */
+  const size_t n = strlen(name), size = value ? strlen(value) + 1 : 0;
+  char* text = value ? malloc(n + 1 + size) : NULL;
+  if (value && !text) return false;
+  if (value) { memcpy(text, name, n); text[n] = '='; memcpy(text + n + 1, value, size); }
+  bool ok = true;
+  lock(&env_lock);
+  char** e = env_find(name, n);
+  if (value && e) __atomic_store_n(e, text, __ATOMIC_RELEASE);
+  else if (value) {
+    size_t used = 0;
+    while (environ && environ[used]) used++;
+    if (environ != ours || used == places) {
+      char** t = env_copy(used + 16);
+      if ((ok = t != NULL)) { t[used] = text; ours = t; places = used + used + 16; __atomic_store_n(&environ, t, __ATOMIC_RELEASE); }
+    } else { ours[used + 1] = NULL; __atomic_store_n(&ours[used], text, __ATOMIC_RELEASE); }
+  }
+  for (; !value && e; e = env_find(name, n)) /* it may be there more than once */
+    for (char** x = e; *x; x++) __atomic_store_n(x, x[1], __ATOMIC_RELEASE);
+  unlock(&env_lock);
+  if (!ok) free(text);
+  return ok;
+}
+static char** env_now(void) { /* for free(); the texts in it stay as they are */
+  lock(&env_lock);
+  char** t = env_copy(0);
+  unlock(&env_lock);
+  if (!t) fail_memory();
+  return t;
+}
+#endif
 i64 cys_utc_offset(i64 when) {
 #ifdef _WIN32
   if (when < -11644473600 || when > 910692730085) return 0;
@@ -1445,7 +1528,10 @@ i64 cys_utc_offset(i64 when) {
 #else
   time_t t = (time_t)when;
   struct tm tm;
-  return localtime_r(&t, &tm) ? (i64)tm.tm_gmtoff : 0;
+  lock(&env_lock); /* it reads TZ */
+  const i64 away = localtime_r(&t, &tm) ? (i64)tm.tm_gmtoff : 0;
+  unlock(&env_lock);
+  return away;
 #endif
 }
 
@@ -1461,7 +1547,11 @@ CYS_TEXT_FN(cys_zone_name, (i64 when, bool summer), (when, summer)) {
   (void)summer;
   time_t t = (time_t)when;
   struct tm tm;
-  return localtime_r(&t, &tm) && tm.tm_zone ? cy_str_z(tm.tm_zone) : CY_S_EMPTY;
+  char name[64] = "";
+  lock(&env_lock); /* the C library reads TZ, and may change the text of the name when another thread has changed that */
+  if (localtime_r(&t, &tm) && tm.tm_zone) snprintf(name, sizeof name, "%s", tm.tm_zone);
+  unlock(&env_lock);
+  return cy_str_z(name);
 #endif
 }
 
@@ -1516,7 +1606,7 @@ CYS_TEXT_FN(cys_getenv, (CyS name), (name)) { /* None when it is not set */
   if (!n && os_error() == ERROR_ENVVAR_NOT_FOUND) return CY_S_NONE;
   return narrow(w, n);
 #else
-  const char* v = getenv(os_path(name));
+  const char* v = cy_getenv(os_path(name));
   return v ? cy_str_z(v) : CY_S_NONE;
 #endif
 }
@@ -1527,7 +1617,7 @@ void cys_setenv(CyS name, CyS value) {
   if (!SetEnvironmentVariableW(k, v) && !(!v && os_error() == ERROR_ENVVAR_NOT_FOUND)) fail_os(os_error(), NULL);
 #else
   const char *k = os_path(name), *v = cy_s_has(value) ? os_path(value) : NULL;
-  if (v ? setenv(k, v, 1) : unsetenv(k)) fail_os(os_error(), NULL);
+  if (!cy_setenv(k, v)) fail_memory();
 #endif
 }
 CyListStr* cys_environ(void) {
@@ -1540,10 +1630,12 @@ CyListStr* cys_environ(void) {
   }
   if (block) FreeEnvironmentStringsW(block);
 #else
-  for (char** e = environ; e && *e; e++) {
+  char** t = env_now();
+  for (char** e = t; *e; e++) {
     char* eq = strchr(*e, '=');
     if (eq) list_str_push(l, cy_str_new_lossy(*e, eq - *e));
   }
+  free(t);
 #endif
   return l;
 }
@@ -2057,7 +2149,22 @@ void cys_rmdir(CyS path) {
 /* replace: an existing file `to` goes. Without it that is an error on Windows; the other systems always replace it, as in Python. */
 void cys_rename(CyS from, CyS to, bool replace) {
 #ifdef _WIN32
-  bool ok = MoveFileExW(os_path(from), os_path(to), MOVEFILE_COPY_ALLOWED | (replace ? MOVEFILE_REPLACE_EXISTING : 0));
+  const wchar_t *a = os_path(from), *b = os_path(to);
+  bool ok = false;
+  /* While somebody has one of the two files open Windows refuses, and a virus scanner opens every file that was just written for a moment. So this is not taken
+     for an answer at once, but asked again for a quarter of a second. It may also be this program that has forgotten to close it: open(path).read() closes the
+     file when the collector finds it. */
+  for (DWORD ms = 1; !(ok = MoveFileExW(a, b, MOVEFILE_COPY_ALLOWED | (replace ? MOVEFILE_REPLACE_EXISTING : 0))) && ms < 256; ms *= 2) {
+    const DWORD e = GetLastError(), what = GetFileAttributesW(a), there = GetFileAttributesW(b);
+    const bool none = there == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND; /* then a refusal is about the folder */
+    if ((e != ERROR_ACCESS_DENIED && e != ERROR_SHARING_VIOLATION) || what & FILE_ATTRIBUTE_DIRECTORY || (none && e == ERROR_ACCESS_DENIED) ||
+        (there != INVALID_FILE_ATTRIBUTES && there & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY))) {
+      SetLastError(e);
+      break;
+    }
+    if (ms == 4) cy_gc_collect();
+    Sleep(ms);
+  }
 #else
   (void)replace;
   bool ok = rename(os_path(from), os_path(to)) == 0;
@@ -2102,7 +2209,7 @@ CYS_TEXT_FN(cys_tempdir, (void), ()) {
   while (n > 3 && w[n - 1] == '\\') n--;
   return narrow(w, n);
 #else
-  const char* t = getenv("TMPDIR");
+  const char* t = cy_getenv("TMPDIR");
   return cy_str_z(t && *t ? t : "/tmp");
 #endif
 }
@@ -2154,8 +2261,23 @@ typedef struct Bytes { char* p; i64 len, cap; bool failed; } Bytes;
 typedef struct Run { i64 code; Bytes out, err; } Run;
 typedef struct Proc Proc;
 enum { FREE_SLOT, RUN_SLOT, SOCK_SLOT, PROC_SLOT };
-typedef struct Slot { u32 gen, kind, users, next_free, owners; bool closed; void* run; Sock sock; i64 tls; void (*tls_drop)(i64 tls); } Slot; /* run: a Run or a Proc */
-static struct { Slot* slot; u32 count, free; Lock lock; } table = { NULL, 0, 0, LOCK_INIT };
+/* state: how many calls use the handle now, SLOT_CLOSED, and above it the generation that the handle has to have. It is changed in one step, so that using a handle needs no lock.
+   A place that is free counts as closed. Everything else is changed only with the lock, and run, sock and kind only while nobody can use the handle. run: a Run or a Proc */
+typedef struct Slot { u64 state; u32 kind, next_free, owners; bool guest; void* run; Sock sock; i64 tls; void (*tls_drop)(i64 tls); } Slot;
+#define SLOT_CLOSED ((u64)1 << 32)
+#define SLOT_GEN(state) ((u32)((state) >> 33))
+#define HANDLE_GEN(h) ((u32)((u64)(h) >> 32))
+/* The places lie in rows of 16, 32, 64, ... that stay where they are. */
+static struct { Slot* row[28]; u32 rows, free; Lock lock; } table = { { NULL }, 0, 0, LOCK_INIT };
+/* The place of a handle, whoever has it now; NULL: there is none */
+static Slot* slot_at(i64 h) {
+  const u32 id = (u32)h;
+  if (h <= 0 || !id || id > 0xFFFFFFF0u) return NULL;
+  const u32 x = id + 15, r = 27 - (u32)__builtin_clz(x);
+  Slot* row = __atomic_load_n(&table.row[r], __ATOMIC_ACQUIRE);
+  return row ? row + (x - (16u << r)) : NULL;
+}
+static u64 slot_state(const Slot* s) { return __atomic_load_n(&s->state, __ATOMIC_ACQUIRE); }
 
 static void sock_close(Sock s);
 static void proc_free(Proc* p);
@@ -2168,36 +2290,38 @@ static void release(u32 kind, void* run, Sock sock) {
 static i64 handle_new(u32 kind, void* run, Sock sock) {
   lock(&table.lock);
   if (!table.free) {
-    u32 count = table.count ? table.count * 2 : 16;
-    Slot* s = realloc(table.slot, count * sizeof(Slot));
+    const u32 r = table.rows, n = 16u << r;
+    Slot* s = r < sizeof table.row / sizeof *table.row ? calloc(n, sizeof(Slot)) : NULL;
     if (!s) { unlock(&table.lock); release(kind, run, sock); fail_memory(); }
-    memset(s + table.count, 0, (count - table.count) * sizeof(Slot));
-    for (u32 i = count; i > table.count; i--) { s[i - 1].next_free = table.free; table.free = i; }
-    table.slot = s;
-    table.count = count;
+    for (u32 i = n; i > 0; i--) { s[i - 1].state = SLOT_CLOSED; s[i - 1].next_free = table.free; table.free = n - 16 + i; }
+    __atomic_store_n(&table.row[r], s, __ATOMIC_RELEASE);
+    table.rows++;
   }
-  u32 id = table.free;
-  Slot* s = &table.slot[id - 1];
+  const u32 id = table.free;
+  Slot* s = slot_at(id);
   table.free = s->next_free;
-  *s = (Slot){ .gen = s->gen, .kind = kind, .run = run, .sock = sock };
-  i64 h = (i64)((u64)(s->gen & 0x7FFFFFFF) << 32 | id);
+  s->kind = kind; s->owners = 0; s->guest = false; s->run = run; s->sock = sock; s->tls = 0; s->tls_drop = NULL;
+  const u32 gen = SLOT_GEN(slot_state(s));
+  __atomic_store_n(&s->state, (u64)gen << 33, __ATOMIC_RELEASE); /* from here on it can be used */
+  const i64 h = (i64)((u64)gen << 32 | id);
   unlock(&table.lock);
   return h;
 }
 /* The slot of a live handle or NULL; call with the table locked. */
 static Slot* slot_of(i64 h, u32 kind) {
-  u32 id = (u32)h;
-  if (h <= 0 || !id || id > table.count) return NULL;
-  Slot* s = &table.slot[id - 1];
-  return s->kind == kind && (s->gen & 0x7FFFFFFF) == (u32)(h >> 32) ? s : NULL;
+  Slot* s = slot_at(h);
+  return s && s->kind == kind && SLOT_GEN(slot_state(s)) == HANDLE_GEN(h) ? s : NULL;
 }
+/* With the lock, when it is closed and nobody uses it */
 static void slot_free(Slot* s) {
   if (s->tls_drop) s->tls_drop(s->tls);
   release(s->kind, s->run, s->sock);
   s->kind = FREE_SLOT;
-  s->gen++;
   s->next_free = table.free;
-  table.free = (u32)(s - table.slot) + 1;
+  u32 r = 0;
+  while (s < table.row[r] || s >= table.row[r] + (16u << r)) r++;
+  table.free = (u32)(s - table.row[r]) + (16u << r) - 15;
+  __atomic_store_n(&s->state, (u64)((SLOT_GEN(slot_state(s)) + 1) & 0x7FFFFFFF) << 33 | SLOT_CLOSED, __ATOMIC_RELEASE);
 }
 void cy_slot_tls(i64 socket, i64 tls, void (*drop)(i64 tls)) {
   lock(&table.lock);
@@ -2211,8 +2335,8 @@ CyFile* cys_own(i64 h) {
   cy_count_owned();
   CyOwner* o = cy_alloc_final(sizeof(CyOwner), CY_T_OWNER);
   lock(&table.lock);
-  const u32 id = (u32)h;
-  if (h > 0 && id && id <= table.count && (table.slot[id - 1].gen & 0x7FFFFFFF) == (u32)(h >> 32)) { table.slot[id - 1].owners++; o->handle = h; }
+  Slot* s = slot_at(h);
+  if (s && SLOT_GEN(slot_state(s)) == HANDLE_GEN(h)) { s->owners++; o->handle = h; }
   unlock(&table.lock);
   return (CyFile*)(void*)o;
 }
@@ -2220,58 +2344,67 @@ void cy_owner_more(void* cell, const void* from) {
   const i64 h = ((const CyOwner*)from)->handle;
   (void)cell; /* its bytes are copied already */
   lock(&table.lock);
-  if (h && (table.slot[(u32)h - 1].gen & 0x7FFFFFFF) == (u32)(h >> 32)) table.slot[(u32)h - 1].owners++;
+  Slot* s = slot_at(h);
+  if (s && SLOT_GEN(slot_state(s)) == HANDLE_GEN(h)) s->owners++;
   unlock(&table.lock);
 }
 /* The system has few handles, often 1024 for a program, and garbage of another thread cannot be collected from here. So every thread sees to it that it does not hold many
    that it has forgotten: from time to time it counts its cells whose handle is still open. Closed ones cost nothing: a program that closes what it opens never collects for this. */
+bool cys_is_open(i64 h) {
+  const Slot* s = slot_at(h);
+  return s && SLOT_GEN(slot_state(s)) == HANDLE_GEN(h);
+}
 static bool owner_open(const void* cell) {
-  const i64 h = ((const CyOwner*)cell)->handle;
-  return h && (table.slot[(u32)h - 1].gen & 0x7FFFFFFF) == (u32)(h >> 32);
+  return cys_is_open(((const CyOwner*)cell)->handle);
 }
-static u32 owned_open(void) {
-  lock(&table.lock);
-  const u32 n = cy_finals_where(CY_T_OWNER, owner_open);
-  unlock(&table.lock);
-  return n;
-}
+u32 cys_left_open(void);
 void cy_count_owned(void) {
   enum { FEW = 16 };
   if (++cy_th.owned < FEW) return;
   cy_th.owned = 0;
-  if (owned_open() < MAX(cy_th.own_most, FEW)) return;
+  if (cys_left_open() < MAX(cy_th.own_most, FEW)) return;
   cy_gc_collect();
-  cy_th.own_most = 2 * owned_open() + FEW;
+  cy_th.own_most = 2 * cys_left_open() + FEW;
 }
 static void slot_close(Slot* s);
+void cy_guest_gone(i64 h) { /* one owner less */
+  lock(&table.lock);
+  Slot* s = slot_at(h);
+  /* a handle that was closed by hand has another generation now, and may belong to somebody else */
+  if (s && SLOT_GEN(slot_state(s)) == HANDLE_GEN(h) && !--s->owners && !(slot_state(s) & SLOT_CLOSED)) slot_close(s);
+  unlock(&table.lock);
+}
 void cy_owner_gone(void* cell) {
   CyOwner* o = cell;
   const i64 h = o->handle;
   o->handle = 0;
-  if (!h) return;
-  lock(&table.lock);
-  Slot* s = &table.slot[(u32)h - 1];
-  /* a handle that was closed by hand has another generation now, and may belong to somebody else */
-  if ((s->gen & 0x7FFFFFFF) == (u32)(h >> 32) && s->kind != FREE_SLOT && !--s->owners && !s->closed) slot_close(s);
-  unlock(&table.lock);
+  if (h) cy_guest_gone(h);
 }
 /* Starts the use of a handle; false when it is not open. */
+static bool slot_done(i64 h, u32 kind);
 static bool slot_use(i64 h, u32 kind, Slot* copy) {
-  lock(&table.lock);
-  Slot* s = slot_of(h, kind);
-  bool ok = s && !s->closed;
-  if (ok) { s->users++; *copy = *s; }
-  unlock(&table.lock);
-  return ok;
+  Slot* s = slot_at(h);
+  if (!s) return false;
+  u64 w = slot_state(s);
+  do if (SLOT_GEN(w) != HANDLE_GEN(h) || w & SLOT_CLOSED) return false;
+  while (!__atomic_compare_exchange_n(&s->state, &w, w + 1, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+  if (s->kind != kind) { slot_done(h, kind); return false; }
+  copy->run = s->run;
+  copy->sock = s->sock;
+  return true;
 }
-/* Ends it; true when the handle was closed meanwhile. */
+/* Ends it; true when the handle was closed meanwhile. The last one that uses a closed handle frees its place: whoever closes it does that only when nobody uses it. */
 static bool slot_done(i64 h, u32 kind) {
-  lock(&table.lock);
-  Slot* s = slot_of(h, kind);
-  bool closed = s->closed;
-  if (--s->users == 0 && closed) slot_free(s);
-  unlock(&table.lock);
-  return closed;
+  (void)kind;
+  Slot* s = slot_at(h);
+  const u64 w = __atomic_fetch_sub(&s->state, 1, __ATOMIC_ACQ_REL);
+  if (!(w & SLOT_CLOSED)) return false;
+  if ((u32)w == 1) {
+    lock(&table.lock);
+    slot_free(s);
+    unlock(&table.lock);
+  }
+  return true;
 }
 
 /* ------------------------------------------------------------------ child processes */
@@ -2298,6 +2431,8 @@ struct Proc {
   char* input;
   i64 input_len, code, id;
   bool talking, ended;
+  Lock lock;        /* of `code` and `ended`, and for as long as `id` must be that of our child; never held while waiting */
+  Lock pipes;       /* of all the rest: one thread at a time talks with it */
 };
 static void proc_drop(Proc* p) { free(p->got[0].p); free(p->got[1].p); free(p->input); free(p); }
 /* Uses no GC memory of its own, so it may run on a plain thread even without CY_MT. */
@@ -2314,7 +2449,11 @@ static void pump_start(Pump* p) {
   p->thread = CreateThread(NULL, 1 << 16, pump, p, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
   if (!p->thread) pump(p);
 }
-static void pump_wait(Pump* p) { if (p->thread) { WaitForSingleObject(p->thread, INFINITE); CloseHandle(p->thread); } }
+/* Ends it. The child has ended, but one that it has started itself may hold the other end of the pipe for a long time. */
+static void pump_stop(Pump* p) {
+  while (WaitForSingleObject(p->thread, 10) == WAIT_TIMEOUT) CancelSynchronousIo(p->thread);
+  CloseHandle(p->thread);
+}
 
 /* Quotes for the rules of the Microsoft C runtime: backslashes count only in front of a quote. */
 static wchar_t* quote_arg(wchar_t* o, const wchar_t* s, bool always) {
@@ -2450,13 +2589,15 @@ static u32 proc_start(Proc* p, CyListStr* argv, const int how[3], CyS cwd, CyLis
   return 0;
 }
 static int proc_wait(Proc* p, i64 ms) {
-  if (p->ended) return true;
   const int got = ms ? wait_object(p->process, ms < 0 ? INFINITE : (DWORD)MIN(ms, 0x7FFFFFFF)) : WaitForSingleObject(p->process, 0) == WAIT_OBJECT_0;
   if (got != 1) return got ? STOP : false;
   DWORD code = 0;
   GetExitCodeProcess(p->process, &code);
+  lock(&p->lock);
   p->code = code;
-  return p->ended = true;
+  p->ended = true;
+  unlock(&p->lock);
+  return true;
 }
 static void proc_kill(Proc* p, bool force) { (void)force; if (proc_wait(p, 0) != 1) TerminateProcess(p->process, 1); }
 /* Writes the input and collects what the child writes, until it has closed its outputs and ended. False when time is up; then the
@@ -2484,7 +2625,7 @@ static int proc_talk(Proc* p, i64 ms) {
   return proc_wait(p, ms < 0 ? -1 : MAX(end - now_ms(), 0));
 }
 static void proc_free(Proc* p) {
-  for (int i = 0; i < 3; i++) if (p->pump[i].thread) { TerminateProcess(p->process, 1); pump_wait(&p->pump[i]); }
+  for (int i = 0; i < 3; i++) if (p->pump[i].thread) { TerminateProcess(p->process, 1); pump_stop(&p->pump[i]); }
   for (int i = 0; i < 3; i++) if (p->fd[i] != NO_FD) CloseHandle(p->fd[i]);
   CloseHandle(p->process);
   proc_drop(p);
@@ -2496,6 +2637,8 @@ struct Proc {
   char* input;
   i64 input_at, input_len, code, id;
   bool talking, ended;
+  Lock lock;        /* of `code` and `ended`, and for as long as `id` must be that of our child; never held while waiting */
+  Lock pipes;       /* of all the rest: one thread at a time talks with it */
 };
 static void proc_drop(Proc* p) { free(p->got[0].p); free(p->got[1].p); free(p->input); free(p); }
 static u32 make_pipe(int fd[2]) {
@@ -2526,7 +2669,7 @@ static char** c_strings(CyListStr* l) {
 }
 static u32 proc_start(Proc* p, CyListStr* argv, const int how[3], CyS cwd, CyListStr* env) {
   char** args = c_strings(argv);
-  char** vars = env ? c_strings(env) : NULL;
+  char** vars = env ? c_strings(env) : env_now();
   int fd[3][2] = { { -1, -1 }, { -1, -1 }, { -1, -1 } }; /* [i][0] is read from, [i][1] is written to */
   u32 e = 0;
   posix_spawn_file_actions_t fa;
@@ -2553,7 +2696,7 @@ static u32 proc_start(Proc* p, CyListStr* argv, const int how[3], CyS cwd, CyLis
     sigemptyset(&none);
     posix_spawnattr_setsigmask(&at, &none); /* see cy_signals_block() */
     posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
-    e = (u32)posix_spawnp(&pid, args[0], &fa, &at, args, vars ? vars : environ);
+    e = (u32)posix_spawnp(&pid, args[0], &fa, &at, args, vars);
   }
   posix_spawnattr_destroy(&at);
   posix_spawn_file_actions_destroy(&fa);
@@ -2570,22 +2713,36 @@ static u32 proc_start(Proc* p, CyListStr* argv, const int how[3], CyS cwd, CyLis
 }
 static int proc_wait(Proc* p, i64 ms) {
   const i64 end = ms < 0 ? 0 : now_ms() + ms;
-  for (i64 nap = 1; !p->ended; nap = MIN(nap * 2, 20)) {
-    int status = 0;
-    pid_t r = waitpid((pid_t)p->id, &status, ms < 0 ? 0 : WNOHANG);
-    if (r < 0 && errno == EINTR) { if (ms && signals_wait()) return STOP; continue; }
-    if (r != 0) {
-      p->code = r < 0 ? 0 : WIFEXITED(status) ? WEXITSTATUS(status) : -(i64)WTERMSIG(status);
-      p->ended = true;
-      break;
+  for (i64 nap = 1;; nap = MIN(nap * 2, 20)) {
+    /* Whoever collects the child notes how it ended before anybody else can ask, and its number belongs to it until then */
+    lock(&p->lock);
+    if (!p->ended) {
+      int status = 0;
+      pid_t r;
+      do r = waitpid((pid_t)p->id, &status, WNOHANG); while (r < 0 && errno == EINTR);
+      if (r != 0) {
+        p->code = r < 0 ? 0 : WIFEXITED(status) ? WEXITSTATUS(status) : -(i64)WTERMSIG(status);
+        p->ended = true;
+      }
     }
-    if (now_ms() >= end) return false;
+    const bool ended = p->ended;
+    unlock(&p->lock);
+    if (ended) return true;
+    if (!ms || (ms > 0 && now_ms() >= end)) return false;
     if (signals_wait()) return STOP;
-    poll(NULL, 0, (int)nap);
+    if (ms > 0) poll(NULL, 0, (int)nap);
+    else {
+      siginfo_t info;
+      waitid(P_PID, (id_t)p->id, &info, WEXITED | WNOWAIT); /* until it has ended, or a signal comes, or another thread has collected it */
+    }
   }
-  return true;
 }
-static void proc_kill(Proc* p, bool force) { if (proc_wait(p, 0) != 1) kill((pid_t)p->id, force ? SIGKILL : SIGTERM); }
+static void proc_kill(Proc* p, bool force) {
+  proc_wait(p, 0);
+  lock(&p->lock);
+  if (!p->ended) kill((pid_t)p->id, force ? SIGKILL : SIGTERM);
+  unlock(&p->lock);
+}
 static int proc_talk(Proc* p, i64 ms) {
   const i64 end = ms < 0 ? 0 : now_ms() + ms;
   if (!p->talking) {
@@ -2638,6 +2795,9 @@ static Proc* proc_new(CyListStr* argv, const int how[3], CyS cwd, CyListStr* env
   Proc* p = calloc(1, sizeof(Proc));
   if (!p) fail_memory();
   p->fd[0] = p->fd[1] = p->fd[2] = NO_FD;
+#ifdef CY_MT
+  p->lock = p->pipes = (Lock)LOCK_INIT;
+#endif
 #ifndef _WIN32
   lock(&table.lock);
   if (norphans) orphan(0);
@@ -2689,7 +2849,7 @@ static CY_COLD CY_NORET void fail_proc(void) { cy_raise(CY_E_VALUE, NULL, "inval
 CyFile* cys_spawn_file(i64 h, i64 which) {
   static const char* names[3] = { "<stdin>", "<stdout>", "<stderr>" };
   Fd fd = NO_FD;
-  WITH_PROC(h, p, { fd = p->fd[which]; p->fd[which] = NO_FD; });
+  WITH_PROC(h, p, { lock(&p->pipes); fd = p->fd[which]; p->fd[which] = NO_FD; unlock(&p->pipes); });
   if (fd == NO_FD) cy_raise(CY_E_VALUE, NULL, "the program was started without a pipe for this stream");
   CyFile* file = cy_alloc_final(sizeof(CyFile), CY_T_FILE);
   FileImpl* f = calloc(1, sizeof(FileImpl) + 16);
@@ -2729,18 +2889,24 @@ bool cys_spawn_talk(i64 h, CyListU8* input, f64 seconds) {
   bool memory = true;
 again:
   WITH_PROC(h, p, {
+    lock(&p->pipes);
     if (!p->talking && input && CY_LEN(input)) {
       if ((p->input = malloc((size_t)CY_LEN(input)))) { memcpy(p->input, input->data, (size_t)CY_LEN(input)); p->input_len = CY_LEN(input); }
       else memory = false;
     }
     if (memory) r = proc_talk(p, ms <= 0 ? ms : MAX(end - now_ms(), 0));
+    unlock(&p->pipes);
   });
   if (r == STOP) { cy_signal_answer(); goto again; }
   if (!memory) fail_memory();
   return r;
 }
-CyListU8* cys_spawn_got(i64 h, bool err) { CyListU8* l = NULL; WITH_PROC(h, p, l = list_u8_new(p->got[err].p ? p->got[err].p : "", p->got[err].len);); return l; }
-i64 cys_spawn_code(i64 h) { i64 r = 0; WITH_PROC(h, p, r = p->code;); return r; }
+CyListU8* cys_spawn_got(i64 h, bool err) {
+  CyListU8* l = NULL;
+  WITH_PROC(h, p, { lock(&p->pipes); GUARDED(&p->pipes, l = list_u8_new(p->got[err].p ? p->got[err].p : "", p->got[err].len)); unlock(&p->pipes); });
+  return l;
+}
+i64 cys_spawn_code(i64 h) { i64 r = 0; WITH_PROC(h, p, { lock(&p->lock); r = p->code; unlock(&p->lock); }); return r; }
 i64 cys_spawn_pid(i64 h) { i64 r = 0; WITH_PROC(h, p, r = p->id;); return r; }
 void cys_spawn_kill(i64 h, bool force) { WITH_PROC(h, p, proc_kill(p, force);); }
 void cys_spawn_free(i64 h) {
@@ -2773,10 +2939,7 @@ CYS_TEXT_FN(cys_run_err, (i64 h), (h)) { return run_text(h, true); }
 void cys_run_free(i64 h) {
   lock(&table.lock);
   Slot* s = slot_of(h, RUN_SLOT);
-  if (s) {
-    s->closed = true;
-    if (!s->users) slot_free(s);
-  }
+  if (s) slot_close(s);
   unlock(&table.lock);
 }
 
@@ -2785,7 +2948,7 @@ void cys_run_free(i64 h) {
 #ifdef _WIN32
 /* ws2_32.dll is loaded by the first network call: linking it would slow down the start of every program. */
 #define WS_FUNCTIONS(X) X(WSAStartup) X(WSAGetLastError) X(WSAIoctl) X(socket) X(connect) X(bind) X(listen) X(accept) X(send) \
-  X(recv) X(shutdown) X(closesocket) X(ioctlsocket) X(select) X(setsockopt) X(getsockopt) X(getsockname) X(getpeername) X(sendto) X(recvfrom) X(getnameinfo) X(GetAddrInfoW) X(FreeAddrInfoW)
+  X(recv) X(shutdown) X(closesocket) X(ioctlsocket) X(select) X(WSARecv) X(setsockopt) X(getsockopt) X(getsockname) X(getpeername) X(sendto) X(recvfrom) X(getnameinfo) X(GetAddrInfoW) X(FreeAddrInfoW)
 #define WS_FIELD(f) __typeof__(f)* f##_;
 static struct { WS_FUNCTIONS(WS_FIELD) bool ready; } ws;
 #define SK(f) ws.f##_
@@ -2855,9 +3018,12 @@ static void sock_leave(void) { }
 #define MSG_NOSIGNAL 0
 #endif
 int (*cy_socket_hook)(i64 socket, bool write, i64 ms);
+typedef int (*SocketHook)(i64, bool, i64);
+static SocketHook socket_hook(void) { return __atomic_load_n(&cy_socket_hook, __ATOMIC_ACQUIRE); }
 static int sock_wait(Sock s, bool write, i64 ms) {
-  if (CY_UNLIKELY(cy_socket_hook != NULL)) {
-    int n = cy_socket_hook((i64)s, write, ms);
+  const SocketHook hook = socket_hook();
+  if (CY_UNLIKELY(hook != NULL)) {
+    int n = hook((i64)s, write, ms);
     if (n != -2) return n;
   }
   return sock_wait_here(s, write, ms);
@@ -2930,7 +3096,9 @@ static AddrInfo* resolve(CyS host, i64 port, int family, bool listen) {
   char service[8];
   snprintf(service, sizeof service, "%d", (int)port);
   e = getaddrinfo(cy_s_size(host) ? os_path(host) : listen ? NULL : "localhost", service, &hints, &list);
-  if (e && !(listen && family == AF_INET6)) fail_net((Failure){ e, CY_E_OS, e == EAI_SYSTEM ? strerror(errno) : gai_strerror(e) }, host, port);
+  char words[256];
+  if (e == EAI_SYSTEM) error_words(errno, words);
+  if (e && !(listen && family == AF_INET6)) fail_net((Failure){ e, CY_E_OS, e == EAI_SYSTEM ? words : gai_strerror(e) }, host, port);
 #endif
   return e ? NULL : list;
 }
@@ -3072,8 +3240,23 @@ static Sock listen_on(const AddrInfo* list, int family, i64 backlog, u32* e) {
   }
   return NO_SOCK;
 }
+#ifndef _WIN32
+/* A program begins with room for few open files, often 1024, and may have more when it asks. A server needs one for every client. */
+static void more_files(void) {
+  struct rlimit r;
+  if (getrlimit(RLIMIT_NOFILE, &r)) return;
+  const rlim_t have = r.rlim_cur;
+  for (rlim_t n = MIN(r.rlim_max, 1 << 16); n > have; n /= 2) { /* macOS refuses more than a limit of its own */
+    r.rlim_cur = n;
+    if (!setrlimit(RLIMIT_NOFILE, &r)) return;
+  }
+}
+#endif
 i64 cys_tcp_listen(CyS host, i64 port, i64 backlog) {
   net_init();
+#ifndef _WIN32
+  more_files();
+#endif
   u32 e = SOCK_TIMEOUT;
   Sock s = NO_SOCK;
   if (!cy_s_truth(host)) { /* one IPv6 socket serves both protocols */
@@ -3097,10 +3280,7 @@ static Sock sock_use(i64 h) {
   return s.sock;
 }
 static bool sock_closed(i64 h) {
-  lock(&table.lock);
-  bool closed = slot_of(h, SOCK_SLOT)->closed;
-  unlock(&table.lock);
-  return closed;
+  return slot_state(slot_at(h)) & SLOT_CLOSED; /* it is in use, so the place is still that of this handle */
 }
 static CY_COLD CY_NORET void fail_sock(bool closed, u32 e) {
   if (closed) cy_raise(CY_E_OS, NULL, "the socket is closed");
@@ -3110,8 +3290,10 @@ i64 cys_tcp_accept(i64 listener) {
   Sock l = sock_use(listener), s = NO_SOCK;
   u32 e = 0;
   bool again = false;
+  bool known = socket_hook() == NULL; /* when many come at once the next one is there already: ask for it at once, unless other fibers want to run */
   while (!sock_closed(listener)) { /* closing a listener does not wake a waiting accept everywhere, so look now and then */
-    int n = sock_wait(l, false, 100);
+    int n = known ? 1 : sock_wait(l, false, 100);
+    known = false;
     if (n == STOP) {
       slot_done(listener, SOCK_SLOT);
       cy_signal_answer();
@@ -3148,9 +3330,8 @@ i64 cys_tcp_accept(i64 listener) {
   sock_flag(s, IPPROTO_TCP, TCP_NODELAY, 1);
   return handle_new(SOCK_SLOT, NULL, s);
 }
-/* Other fibers may run until the socket is ready. 0 when the time set with cys_tcp_timeout() is up, STOP when a signal came. */
-static int fiber_ready(Sock s, bool write) {
-  if (CY_LIKELY(cy_socket_hook == NULL)) return 1;
+/* The time set with cys_tcp_timeout() in milliseconds, -1 for none */
+static i64 sock_limit(Sock s, bool write) {
 #ifdef _WIN32
   DWORD ms = 0;
 #else
@@ -3159,24 +3340,62 @@ static int fiber_ready(Sock s, bool write) {
   socklen_t size = sizeof ms;
   SK(getsockopt)(s, SOL_SOCKET, write ? SO_SNDTIMEO : SO_RCVTIMEO, (char*)&ms, &size);
 #ifdef _WIN32
-  i64 limit = ms ? (i64)ms : -1;
+  return ms ? (i64)ms : -1;
 #else
-  i64 limit = ms.tv_sec || ms.tv_usec ? (i64)ms.tv_sec * 1000 + ms.tv_usec / 1000 : -1;
+  return ms.tv_sec || ms.tv_usec ? (i64)ms.tv_sec * 1000 + ms.tv_usec / 1000 : -1;
 #endif
-  const int n = cy_socket_hook((i64)s, write, limit);
+}
+/* Other fibers may run until the socket is ready. 0 when the time set with cys_tcp_timeout() is up, STOP when a signal came. */
+static int fiber_ready(Sock s, bool write) {
+  const SocketHook hook = socket_hook();
+  if (CY_LIKELY(hook == NULL)) return 1;
+  const i64 limit = sock_limit(s, write);
+  const int n = hook((i64)s, write, limit);
   /* This thread has no fibers. recv() waits by itself; the socket of a sender does not, see below. */
   return n != -2 ? n : write ? sock_wait_here(s, write, limit) : 1;
 }
-void cys_tcp_send(i64 h, CyListU8* data) {
+static i64 send_two(Sock s, const char* p, i64 n, const char* q, i64 m, bool stay) { /* stay: give up instead of waiting for room */
+#ifndef _WIN32
+  const int how = MSG_NOSIGNAL | (stay ? MSG_DONTWAIT : 0);
+  if (m > 0 && n < 1 << 20) {
+    struct iovec v[2] = { { (void*)(uintptr_t)p, (size_t)n }, { (void*)(uintptr_t)q, (size_t)MIN(m, 1 << 20) } };
+    return sendmsg(s, &(struct msghdr){ .msg_iov = v, .msg_iovlen = 2 }, how);
+  }
+#else
+  (void)q; (void)m; (void)stay; /* see send_stays() */
+  const int how = 0;
+#endif
+  return SK(send)(s, p, (int)MIN(n, 1 << 20), how);
+}
+/* Windows knows this only as a state of the socket. A reader in another thread then gets WSAEWOULDBLOCK, and waits: see not_yet(). */
+static void send_stays(Sock s, bool on) {
+#ifdef _WIN32
+  sock_block(s, !on);
+#else
+  (void)s; (void)on;
+#endif
+}
+/* Did recv() give up because another thread is sending on this socket? Then this one has waited now: 1 try again, 0 time is up, STOP a signal. -2: it was something else */
+static int not_yet(Sock s, u32 e, i64* end) {
+#ifdef _WIN32
+  if (e != WSAEWOULDBLOCK) return -2; /* (time that is up is WSAETIMEDOUT) */
+  const i64 limit = sock_limit(s, false);
+  if (limit >= 0 && !*end) *end = now_ms() + limit;
+  return sock_wait_here(s, false, limit < 0 ? -1 : MAX(*end - now_ms(), 0));
+#else
+  (void)s; (void)e; (void)end;
+  return -2;
+#endif
+}
+/* n > 0 bytes at p, and m bytes at q behind them */
+static void tcp_send(i64 h, const char* p, i64 n, const char* q, i64 m) {
   Sock s = sock_use(h);
-  const char* p = (const char*)data->data;
-  i64 n = CY_LEN(data);
   u32 e = 0;
-  const bool turns = cy_socket_hook != NULL; /* the reader may be a fiber of this thread: never block while the buffer is full */
-  if (turns) sock_block(s, false);
+  const bool turns = socket_hook() != NULL; /* the reader may be a fiber of this thread: never block while the buffer is full */
+  if (turns) send_stays(s, true);
   while (n > 0) {
     sock_enter(s);
-    i64 k = SK(send)(s, p, (int)MIN(n, 1 << 20), MSG_NOSIGNAL);
+    i64 k = send_two(s, p, n, q, m, turns);
     if (k < 0) {
       e = sock_error();
       sock_leave();
@@ -3187,11 +3406,11 @@ void cys_tcp_send(i64 h, CyListU8* data) {
         if (go == 1) continue;
       }
       if (SIGNALLED()) {
-        if (turns) sock_block(s, true);
+        if (turns) send_stays(s, false);
         slot_done(h, SOCK_SLOT);
         cy_signal_answer();
         s = sock_use(h);
-        if (turns) sock_block(s, false);
+        if (turns) send_stays(s, true);
         e = 0;
         continue;
       }
@@ -3201,29 +3420,157 @@ void cys_tcp_send(i64 h, CyListU8* data) {
 #endif
       break;
     }
-    p += k; n -= k;
+    if (k >= n) { p = q + (m > 0 ? k - n : 0); n = m - (k - n); q = NULL; m = 0; }
+    else { p += k; n -= k; }
   }
   sock_leave();
-  if (turns) sock_block(s, true);
+  if (turns) send_stays(s, false);
   bool closed = slot_done(h, SOCK_SLOT);
   if (e) fail_sock(closed, e);
+}
+void cys_tcp_send(i64 h, CyListU8* data) {
+  tcp_send(h, (const char*)data->data, CY_LEN(data), NULL, 0);
   KEEP(data);
 }
-CyListU8* cys_tcp_recv(i64 h, i64 max) {
+/* For std/http.cyp: the Date header of an answer, as datetime.utcnow().strftime("Date: %a, %d %b %Y %H:%M:%S GMT\r\n") makes it. It is worked out once a second in
+   each thread: made anew for every answer, the date alone was a third of what the server does itself. (It lies in cy_th because Windows emulates __thread with slow calls.) */
+static int http_date(const char** text) {
+  static const char* const DAY[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+  static const char* const MONTH[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+  const time_t now = time(NULL);
+  if ((i64)now != cy_th.date_at || !cy_th.date_n) {
+    struct tm t;
+#ifdef _WIN32
+    if (gmtime_s(&t, &now)) memset(&t, 0, sizeof t);
+#else
+    if (!gmtime_r(&now, &t)) memset(&t, 0, sizeof t);
+#endif
+    const int n = snprintf(cy_th.date, sizeof cy_th.date, "Date: %s, %02d %s %04d %02d:%02d:%02d GMT\r\n", DAY[t.tm_wday], t.tm_mday, MONTH[t.tm_mon], t.tm_year + 1900, t.tm_hour, t.tm_min, t.tm_sec);
+    cy_th.date_n = MIN(n, (int)sizeof cy_th.date - 1);
+    cy_th.date_at = (i64)now;
+  }
+  *text = cy_th.date;
+  return cy_th.date_n;
+}
+CyR cys_http_date(void) {
+  const char* line;
+  const int n = http_date(&line);
+  CySB sb;
+  cy_sb_init(&sb);
+  cy_sb_lit(&sb, line, n);
+  return cy_r(cy_sb_finish(&sb));
+}
+/* An answer in one piece: the status line and the headers, the date if asked for, an empty line, the body. A small one travels in one packet, and a large body is not copied. */
+void cys_http_send(i64 h, CyS head, bool date, CyListU8* body) {
+  const char* line = NULL;
+  const i64 nh = cy_s_size(head), nd = date ? http_date(&line) : 0, first = nh + nd + 2, nb = CY_LEN(body);
+  char few[4096], *all = first <= (i64)sizeof few ? few : malloc((size_t)first);
+  if (!all) fail_memory();
+  memcpy(all, CY_S_DATA(head), (size_t)nh);
+  if (nd) memcpy(all + nh, line, (size_t)nd);
+  memcpy(all + nh + nd, "\r\n", 2);
+  if (all != few) { /* far more headers than any program has */
+    CyHandler f;
+    if (!CY_TRY(f)) { free(all); cy_throw(f.exc, NULL); }
+    tcp_send(h, all, first, (const char*)body->data, nb);
+    CY_POP(f);
+    free(all);
+  } else if (first + nb <= (i64)sizeof few) {
+    memcpy(few + first, body->data, (size_t)nb);
+    tcp_send(h, few, first + nb, NULL, 0);
+  } else tcp_send(h, few, first, (const char*)body->data, nb);
+  KEEP(body);
+}
+/* For the crowd of a server (thread.c), which knows the socket itself. What is there, without waiting: > 0 bytes, 0: the end, -1: nothing now, -2: the connection is broken.
+   (Only Linux is asked without waiting; the others have said just now that there is something.) */
+i64 cy_sock_recv(i64 socket, char* p, i64 n) {
+#ifdef __linux__
+  const int flags = MSG_DONTWAIT;
+#else
+  const int flags = 0;
+#endif
+  for (;;) {
+    const i64 k = SK(recv)((Sock)socket, p, (int)n, flags);
+    if (k >= 0) return k;
+    const u32 e = sock_error();
+#ifndef _WIN32
+    if (e == EINTR) continue;
+#endif
+    return e == SOCK_AGAIN ? -1 : -2;
+  }
+}
+#ifdef __linux__
+i64 cy_sock_send(i64 socket, const char* p, i64 n) { /* -1: the client has to read first, -2: broken */
+  for (;;) {
+    const i64 k = send((int)socket, p, (size_t)n, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (k >= 0) return k;
+    if (errno != EINTR) return errno == EAGAIN || errno == EWOULDBLOCK ? -1 : -2;
+  }
+}
+void cy_sock_end(i64 socket) { shutdown((int)socket, SHUT_WR); }
+/* cys_http_send() that never waits. What the client does not take now is returned as a copy of *left bytes; NULL: all of it has gone. */
+char* cy_http_send_now(i64 socket, CyS head, bool date, CyListU8* body, i64* left) {
+  const char* line = NULL;
+  const i64 nh = cy_s_size(head), nd = date ? http_date(&line) : 0, first = nh + nd + 2, nb = CY_LEN(body), all = first + nb;
+  char few[4096], *top = first <= (i64)sizeof few ? few : malloc((size_t)first), *rest = NULL;
+  if (!top) fail_memory();
+  memcpy(top, CY_S_DATA(head), (size_t)nh);
+  if (nd) memcpy(top + nh, line, (size_t)nd);
+  memcpy(top + nh + nd, "\r\n", 2);
+  const bool one = all <= (i64)sizeof few;
+  if (one && nb) memcpy(few + first, body->data, (size_t)nb); /* an empty list has no data */
+  i64 at = 0;
+  int e = 0;
+  while (at < all) {
+    i64 k;
+    if (one) k = send((int)socket, few + at, (size_t)(all - at), MSG_NOSIGNAL | MSG_DONTWAIT);
+    else {
+      const i64 a = MIN(at, first), b = at - a;
+      struct iovec v[2] = { { top + a, (size_t)(first - a) }, { (char*)body->data + b, (size_t)(nb - b) } };
+      const int skip = a == first;
+      k = sendmsg((int)socket, &(struct msghdr){ .msg_iov = v + skip, .msg_iovlen = (size_t)(2 - skip) }, MSG_NOSIGNAL | MSG_DONTWAIT);
+    }
+    if (k >= 0) { at += k; continue; }
+    if (errno == EINTR) continue;
+    if (errno != EAGAIN && errno != EWOULDBLOCK) e = errno;
+    break;
+  }
+  if (!e && at < all && (rest = malloc((size_t)(all - at))) != NULL) {
+    const i64 a = MIN(at, first);
+    memcpy(rest, top + a, (size_t)(first - a));
+    memcpy(rest + (first - a), (const char*)body->data + (at - a), (size_t)(nb - (at - a)));
+    *left = all - at;
+  }
+  if (top != few) free(top);
+  if (e) fail_sock(false, (u32)e);
+  if (at < all && !rest) fail_memory();
+  KEEP(body);
+  return rest;
+}
+#endif
+CyListU8* cy_list_bytes(const char* p, i64 n) { return list_u8_new(p, n); }
+static CyListU8* tcp_recv(i64 h, i64 max, int flags) {
   if (max <= 0) cy_raise(CY_E_VALUE, NULL, "the size to receive must be positive");
-  char buf[IO_CAP]; /* more than this at a time gains nothing, and a big list for every small message costs a lot */
+  max = MIN(max, IO_CAP); /* more than this at a time gains nothing, and a big list for every small message costs a lot */
+  char buf[max]; /* Windows touches all of it: a thread that waits for a small message should ask for little */
   Sock s = sock_use(h);
-  i64 n;
+  i64 n, end = 0;
   u32 e = 0;
   for (;;) {
     const int go = fiber_ready(s, false);
     if (!go) { n = -1; e = SOCK_TIMEOUT; break; }
     if (go != STOP) {
       sock_enter(s);
-      n = SK(recv)(s, buf, (int)MIN(max, IO_CAP), 0);
+      n = SK(recv)(s, buf, (int)max, flags);
       e = n < 0 ? sock_error() : 0;
       sock_leave();
       if (n >= 0) break;
+#ifdef __linux__
+      if (flags && (e == EAGAIN || e == EWOULDBLOCK)) { slot_done(h, SOCK_SLOT); return NULL; }
+#endif
+      const int late = not_yet(s, e, &end);
+      if (late == 1) continue;
+      if (!late) { e = SOCK_TIMEOUT; break; }
     }
     if (SIGNALLED()) {
       slot_done(h, SOCK_SLOT);
@@ -3241,10 +3588,20 @@ CyListU8* cys_tcp_recv(i64 h, i64 max) {
   if (n < 0) fail_sock(closed, e);
   return list_u8_new(buf, n);
 }
+CyListU8* cys_tcp_recv(i64 h, i64 max) { return tcp_recv(h, max, 0); }
+/* For a server that was told of something to read. On Linux that may be old news (see `struct Guest` in thread.c): NULL when nothing is there. */
+CyListU8* cys_tcp_recv_now(i64 h, i64 max) {
+#ifdef __linux__
+  return tcp_recv(h, max, MSG_DONTWAIT);
+#else
+  return tcp_recv(h, max, 0);
+#endif
+}
 /* With the table locked */
 static void slot_close(Slot* s) {
-  s->closed = true;
-  if (!s->users) slot_free(s);
+  const u64 w = __atomic_fetch_or(&s->state, SLOT_CLOSED, __ATOMIC_ACQ_REL);
+  if (w & SLOT_CLOSED) return; /* closed already: the last one that uses it frees the place */
+  if (!(u32)w) slot_free(s);
   else if (s->kind == SOCK_SLOT) { /* end the blocked call; that call then closes the socket */
     SK(shutdown)(s->sock, SHUT_RDWR);
 #ifdef _WIN32
@@ -3255,7 +3612,7 @@ static void slot_close(Slot* s) {
 void cys_tcp_close(i64 h) {
   lock(&table.lock);
   Slot* s = slot_of(h, SOCK_SLOT);
-  if (s && !s->closed) slot_close(s);
+  if (s) slot_close(s);
   unlock(&table.lock);
 }
 bool cys_tcp_poll(i64 h, f64 seconds) {
@@ -3273,6 +3630,40 @@ bool cys_tcp_poll(i64 h, f64 seconds) {
 void cys_tcp_timeout(i64 h, f64 seconds) {
   sock_timeout(sock_use(h), seconds > 0 ? seconds : 0);
   slot_done(h, SOCK_SLOT);
+}
+#ifdef _WIN32
+/* For thread.c: the completion port of the socket gets `told` as soon as there is something to read, the end of the stream included. A receive of no bytes takes nothing away. */
+bool cy_sock_tell(i64 socket, void* told) {
+  WSABUF none = { 0, NULL };
+  DWORD flags = 0;
+  return SK(WSARecv)((Sock)socket, &none, 1, NULL, &flags, told, NULL) == 0 || sock_error() == WSA_IO_PENDING;
+}
+#endif
+/* A server takes a client: from now on it holds the socket open, whatever becomes of the objects of the library, until it closes it or lets go of it with cy_guest_gone().
+   Returns the number that the system knows the socket by. */
+i64 cys_tcp_guest(i64 h) {
+  const Sock s = sock_use(h);
+  lock(&table.lock);
+  Slot* const p = slot_of(h, SOCK_SLOT);
+  if (!p->guest) { p->guest = true; p->owners++; }
+  unlock(&table.lock);
+  slot_done(h, SOCK_SLOT);
+  return (i64)s;
+}
+/* How many files, sockets and child processes objects of this thread hold open. The clients of a server are left out: it closes them itself, and each time that one comes back
+   he brings another cell for the same socket. */
+static bool owner_no_guest(const void* cell) { return owner_open(cell) && !slot_at(((const CyOwner*)cell)->handle)->guest; }
+static bool holds_open(const void* obj) {
+  const u32 tid = ((const CyObj*)obj)->tid;
+  if (tid == CY_T_OWNER) return owner_no_guest(obj);
+  return tid == CY_T_FILE && !cys_file_closed((CyFile*)(uintptr_t)obj);
+}
+u32 cys_left_open(void) {
+  if (!cy_finals_to_ask()) return 0;
+  lock(&table.lock);
+  const u32 n = cy_finals_open(holds_open);
+  unlock(&table.lock);
+  return n;
 }
 void cys_tcp_shutdown(i64 h) {
   SK(shutdown)(sock_use(h), SHUT_WR);
@@ -3358,8 +3749,7 @@ void cys_udp_send(i64 h, CyListU8* data, CyS host, i64 port) {
   if (e) fail_sock(closed, e);
   KEEP(data);
 }
-static struct sockaddr_storage udp_from;
-static socklen_t udp_from_size;
+_Static_assert(sizeof(struct sockaddr_storage) <= sizeof cy_th.sender, "room for the sender of a packet");
 /* One packet, of which at most max bytes are kept; cys_udp_sender() tells where it came from. */
 CyListU8* cys_udp_recv(i64 h, i64 max) {
   char* buf = malloc((size_t)MAX(MIN(max, 65536), 1));
@@ -3371,9 +3761,10 @@ again:;
   const int go = fiber_ready(s, false);
   if (!go) e = SOCK_TIMEOUT;
   else {
-    udp_from_size = sizeof udp_from;
+    socklen_t size = sizeof cy_th.sender;
     sock_enter(s);
-    n = go == STOP ? -1 : SK(recvfrom)(s, buf, (int)MIN(max, 65536), 0, (struct sockaddr*)&udp_from, &udp_from_size);
+    n = go == STOP ? -1 : SK(recvfrom)(s, buf, (int)MIN(max, 65536), 0, (struct sockaddr*)cy_th.sender, &size);
+    cy_th.sender_n = (u32)size;
     e = n < 0 ? sock_error() : 0;
     sock_leave();
     if (n < 0 && SIGNALLED()) {
@@ -3396,7 +3787,7 @@ again:;
   free(buf);
   return l;
 }
-CYS_TEXT_FN(cys_udp_sender, (void), ()) { return address_text(&udp_from, udp_from_size); }
+CYS_TEXT_FN(cys_udp_sender, (void), ()) { return address_text((const struct sockaddr_storage*)(const void*)cy_th.sender, (socklen_t)cy_th.sender_n); }
 /* option: 1 SO_BROADCAST, 2 TCP_NODELAY, 3 SO_KEEPALIVE */
 void cys_sock_option(i64 h, i64 option, i64 value) {
   Sock s = sock_use(h);

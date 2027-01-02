@@ -171,6 +171,12 @@ impl Param {
 pub struct ExternInfo {
     pub header: Option<String>,
     pub link: Option<String>,
+    /// Several threads may call it at the same time: what it keeps on the side of C is constant, or it puts the threads in order itself.
+    pub threadsafe: bool,
+    /// The parameters whose lists it writes into
+    pub changes: Vec<String>,
+    /// The functions that it is given are called when the main program has ended, and not before.
+    pub at_exit: bool,
 }
 
 #[derive(Clone, Debug)]

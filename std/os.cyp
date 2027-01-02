@@ -10,34 +10,34 @@
 import os.path as path
 import subprocess as _sub, io as _io
 
-extern def cys_platform() -> str
-extern def cys_getenv(name: str) -> str?
-extern def cys_setenv(name: str, value: str?)
-extern def cys_environ() -> list[str]
-extern def cys_cwd() -> str
-extern def cys_chdir(path: str)
-extern def cys_pid() -> int
-extern def cys_ppid() -> int
-extern def cys_cpu_time() -> int
-extern def cys_chmod(path: str, mode: int)
-extern def cys_writable(path: str) -> bool
-extern def cys_hostname() -> str
-extern def cys_os_version() -> str
-extern def cys_machine() -> str
-extern def cys_exit_now(code: int)
-extern def cys_cpu_count(every: bool) -> int
-extern def cys_listdir(path: str) -> list[str]
-extern def cys_mkdir(path: str, parents: bool)
-extern def cys_remove(path: str)
-extern def cys_rmdir(path: str)
-extern def cys_rename(src: str, dst: str, replace: bool)
-extern def cys_random_u64() -> int
-extern def cys_exists(path: str) -> bool
-extern def cys_isfile(path: str) -> bool
-extern def cys_isdir(path: str) -> bool
-extern def cys_readlink(path: str) -> str
-extern def cys_link(target: str, path: str, symbolic: bool, dir: bool)
-extern def cys_utime(path: str, times: list[int], follow: bool)
+extern def cys_platform() -> str threadsafe
+extern def cys_getenv(name: str) -> str? threadsafe
+extern def cys_setenv(name: str, value: str?) threadsafe
+extern def cys_environ() -> list[str] threadsafe
+extern def cys_cwd() -> str threadsafe
+extern def cys_chdir(path: str) threadsafe
+extern def cys_pid() -> int threadsafe
+extern def cys_ppid() -> int threadsafe
+extern def cys_cpu_time() -> int threadsafe
+extern def cys_chmod(path: str, mode: int) threadsafe
+extern def cys_writable(path: str) -> bool threadsafe
+extern def cys_hostname() -> str threadsafe
+extern def cys_os_version() -> str threadsafe
+extern def cys_machine() -> str threadsafe
+extern def cys_exit_now(code: int) threadsafe
+extern def cys_cpu_count(every: bool) -> int threadsafe
+extern def cys_listdir(path: str) -> list[str] threadsafe
+extern def cys_mkdir(path: str, parents: bool) threadsafe
+extern def cys_remove(path: str) threadsafe
+extern def cys_rmdir(path: str) threadsafe
+extern def cys_rename(src: str, dst: str, replace: bool) threadsafe
+extern def cys_random_u64() -> int threadsafe
+extern def cys_exists(path: str) -> bool threadsafe
+extern def cys_isfile(path: str) -> bool threadsafe
+extern def cys_isdir(path: str) -> bool threadsafe
+extern def cys_readlink(path: str) -> str threadsafe
+extern def cys_link(target: str, path: str, symbolic: bool, dir: bool) threadsafe
+extern def cys_utime(path: str, times: list[int], follow: bool) threadsafe
 
 name = "nt" if cys_platform() == "windows" else "posix"
 sep = "\\" if name == "nt" else "/"

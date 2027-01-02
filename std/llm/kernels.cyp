@@ -36,11 +36,11 @@ BF16 = 30
 
 # The externs write without the checks of simd.cyp, and the compiler does not see what they write: inside a parallel loop every iteration has
 # to keep to its own part of the result. The callers below check the ranges.
-extern "simd.h" def cyx_skip(x: list[u8]) -> int
-extern "simd.h" def cyx_copy8(x: list[u8], i: int, y: list[u8], j: int, n: int)
-extern "simd.h" def cyx_quantise(x: list[f32], i: int, n: int, block: int, group: int, q: list[i8], qi: int, d: list[f32], di: int, s: list[i16], si: int)
-extern "simd.h" def cyx_panels(kind: int, w: list[u8], at: int, size: int, lo: int, hi: int, rows: int, cols: int, q: list[i8], s: list[i16], d: list[f32], k: int, n: int, out: list[f32])
-extern "simd.h" def cyx_float_panels(kind: int, w: list[u8], at: int, size: int, lo: int, hi: int, rows: int, cols: int, x: list[f32], k: int, n: int, out: list[f32])
+extern "simd.h" def cyx_skip(x: list[u8]) -> int threadsafe
+extern "simd.h" def cyx_copy8(x: list[u8], i: int, y: list[u8], j: int, n: int) threadsafe changes y
+extern "simd.h" def cyx_quantise(x: list[f32], i: int, n: int, block: int, group: int, q: list[i8], qi: int, d: list[f32], di: int, s: list[i16], si: int) threadsafe changes q, d, s
+extern "simd.h" def cyx_panels(kind: int, w: list[u8], at: int, size: int, lo: int, hi: int, rows: int, cols: int, q: list[i8], s: list[i16], d: list[f32], k: int, n: int, out: list[f32]) threadsafe changes out
+extern "simd.h" def cyx_float_panels(kind: int, w: list[u8], at: int, size: int, lo: int, hi: int, rows: int, cols: int, x: list[f32], k: int, n: int, out: list[f32]) threadsafe changes out
 
 # Name of a type, columns per block, bytes per block
 def type_info(kind: int) -> (str, int, int):

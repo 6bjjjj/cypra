@@ -24,10 +24,10 @@ import pygame._window as _w
 from pygame.surface import error
 from pygame.constants import NOEVENT
 
-extern "sound.h" def cym_ask_stop(on: bool)
-extern "sound.h" def cym_late() -> int
-extern "sound.h" def cym_why() -> str
-extern "sound.h" def cym_nap(ms: i32)
+extern "sound.h" def cym_ask_stop(on: bool) threadsafe
+extern "sound.h" def cym_late() -> int threadsafe
+extern "sound.h" def cym_why() -> str threadsafe
+extern "sound.h" def cym_nap(ms: i32) threadsafe
 
 class _Channel:             # what the program has set for a channel, and what it knows of it
     playing: int = 0        # the number of the sound that plays, 0 for none

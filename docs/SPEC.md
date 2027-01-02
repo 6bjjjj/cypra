@@ -9,7 +9,8 @@ Every program in this document is compiled and run by `python tests/docs.py`; a 
 
 1. **Annotations are optional.** An un-annotated function is a template, specialised per call-site type.
 2. **No undefined behaviour in safe code** is the aim. Bounds, `None`, integer overflow, division, uninitialised variables and
-   data races are compile errors or catchable exceptions, not silent corruption. What `extern` functions do is outside of these checks.
+   data races are compile errors or catchable exceptions, not silent corruption. C code is not
+   looked into: what an `extern` function says about itself is believed (section 14).
 3. **Pay for what you use.** `int` is a 64-bit register, `list[float]` is a flat `double*`, `struct` lives on the stack.
 4. **Python spelling whenever the meaning matches**; a compile error with a hint when it does not. Section 16 lists what differs.
 
@@ -20,7 +21,7 @@ Indentation-based blocks (spaces, or tabs, not mixed in one block), `#` comments
 
 Literals: `42`, `1_000_000`, `0xff`, `0b101`, `0o17`, `3.14`, `1e-9`, `"s"`, `'s'`, `"""multi"""`, `r"raw"`,
 `f"{x:.2f}"`, `b"bytes"` (type `list[u8]`), `True`, `False`, `None`. Adjacent strings are joined.
-Escapes: `\n \t \r \0 \a \b \e \f \v \\ \' \" \xHH \uHHHH \UHHHHHHHH` and backslash-newline; any other escape is an error.
+Escapes: `\n \t \r \a \b \e \f \v \\ \' \" \xHH \uHHHH \UHHHHHHHH`, one to three octal digits (`\0`, `\033`) and backslash-newline; any other escape is an error.
 
 Keywords: `and as assert break class continue def del elif else except False finally for from global if import in is lambda None
 nonlocal not or pass raise return True try while with yield`. The words `match case type test parallel spawn struct enum trait extern`
@@ -451,7 +452,8 @@ or pipe), which ends at once, and in a loop that makes objects; so `except Keybo
 two seconds (more on a computer that gives it little time, 15 at most), or when Ctrl+C is pressed again, the program ends without them. If nobody catches it, the program ends as in Python (killed by SIGINT, on Windows with status
 0xC000013A); closing the console and Ctrl+Break count as Ctrl+C. `signal.signal(signal.SIGTERM, f)` calls `f(number, None)` at the places where the main thread waits;
 `asyncio.run` cancels its coroutine first.
-`RecursionError` (the stack is full) cannot be caught: the program ends with a message and status 1, without running `finally` blocks.
+`RecursionError` (the stack is full) cannot be caught: the program ends with a message and status 1, without running `finally` blocks. Where data decides how deep the library goes
+(the text of nested values, `json`), a `RuntimeError` comes before the stack is full. Functions of the program that go as deep as the data of a visitor need a limit of their own.
 
 `with` works for any class with `__enter__` and `__exit__`, and leaving the block by an exception, `return` or `break` calls `__exit__` too. `__exit__` takes no
 parameters, or three as in Python: the name of the exception's type, the exception and `None`, or three times `None`; when it returns `True` the exception is dropped.
@@ -492,9 +494,15 @@ There is no `unsafe`; the only way out of the guarantees is `extern`.
 * If the written list is used in the loop under another name, the loop raises `RuntimeError` before it starts. If it can be reached *through another object*, or through a
   global variable that a function reads which the loop calls (`row = grid[0]`, and the loop reads `grid`), the loop runs its iterations in order on one thread, with the
   result of the ordinary loop. This is looked at before the loop starts. The same happens when the loop writes `out[i]` and goes from a negative `i` beyond 0: `out[-1]` and
-  `out[len(out) - 1]` are one element.
-* The check covers what a program does itself and what the library does for it. It cannot see into `extern` functions of the program: a loop that hands them a shared list has to
-  know what they do. A loop on the graphics card with `@gpu(races=True)` gives up the check by its own word.
+  `out[len(out) - 1]` are one element. A loop that runs in order for one of these reasons says so on standard error, once, with its line and the reason (not the loops of the library
+  and those for the graphics card); `CYPRA_NOTES=off` turns that off, and `cypra check --explain` lists beforehand which loops may do it, and when. A loop inside of another parallel
+  loop, or one that begins while another thread runs one, also stays on one core; nothing is said then.
+* C code is not looked into. An `extern` function belongs to one thread until its declaration says `threadsafe` (section 14): a call of it in parallel code is a compile error, also
+  when a function in between makes the call. A C function that gets a function value counts as calling it, also when the function is in a list or an object, or is what another function gives back. An address (`ptr`) leads to its list wherever it goes, so changes through it are
+  changes of that list; it cannot be sent to another thread, which might use it after the list has ended. The library declares its own C functions in the same way. Whether the word is true is not checked. A loop on the graphics card with
+  `@gpu(races=True)` gives up the check by its own word.
+* What is there once for the whole process, such as `os.environ`, the working directory and standard output, may be used by every thread. The runtime or the system puts the uses in
+  order; which thread comes first is open.
 * `t = spawn f(a, b)` runs `f` on a new thread with its own heap: arguments, captured variables and result are deep-copied. `t.join()` returns the result
   or re-raises; `t.done()` asks. Spawned code may read a global only when it is a constant: assigned once, before the task starts, and neither
   the variable nor an object that it leads to changes while the task may be running, under whatever name. Everything else is a compile error; so are some programs of which the
@@ -654,6 +662,26 @@ print(cbrt(27.0), strlen("abc"), getpid() > 0)
 3.0 3 True
 ```
 `extern "sqlite3.h" link "sqlite3" def sqlite3_libversion() -> cstr` also links a library.
+
+Two words at the end of a declaration tell what happens when threads are at work:
+
+```python
+extern "stdlib.h" def llabs(x: int) -> int threadsafe
+extern "string.h" def memset(to: ptr, value: i32, n: int) -> ptr threadsafe changes to
+
+def cleared(n: int) -> int:
+    row = [7] * n
+    memset(row, i32(0), 8 * n)
+    return sum(row) + llabs(-n)
+print(parallel [cleared(i) for i in range(4)])
+```
+```text
+[0, 1, 2, 3]
+```
+`at_exit`: the functions that it is given are called when the main program has ended, and not before. `threadsafe`: several threads may call the function at the same time, because it keeps no state that they share, or guards it. `changes a, b` names the parameters that it changes: lists,
+also as an address, dictionaries, objects, files, and all that these lead to. What other threads can see must not be given to these. A function without `threadsafe` is refused in `parallel for`, `parallel [...]` and spawned code. The functions of `math.h`
+that get and return numbers need no word, except `lgamma` and its old name `gamma`, which write the sign into a variable of the process; `modf` and others that write through an address need
+it, and so does everything in a file `math.h` of your own. The compiler believes what the words say.
 A header is looked for next to the module that names it, then next to the entry file, then where the C compiler looks. A library may lie next to the entry file, too.
 `int`=`int64_t`, `float`=`double`, `str` passes as `const char*` when the parameter is declared `cstr`; `str(p)` copies a `cstr` result (`""` for a null pointer).
 
@@ -690,7 +718,7 @@ are compiled again.
 
 Options of `run`, `build` and `test`: `--debug` (no optimisation, call stacks), `--native` (every instruction of this CPU), `--fast` (optimise less, compile sooner),
 `--cores` (ordinary loops use all cores where the result stays the same, see section 11), `--explain` (the same, and says why a loop does not), `--emit-c`, `-v`. Environment: `CYPRA_CC` (the C compiler: GCC or Clang from version 16 on, for example `CYPRA_CC=clang`; default: `gcc`, then `cc`, then `clang`), `CYPRA_CACHE` (default `~/.cypra/cache`), `CYPRA_STD` (folder with
-another copy of the standard library), `CYPRA_AHEAD=off` (loops do not ask the memory early for what their next rounds need), `NO_COLOR`; for programs `CYPRA_THREADS` (most threads of a parallel loop, a loop shared by `--cores` or a big matrix product; default: one for each logical
+another copy of the standard library), `CYPRA_AHEAD=off` (loops do not ask the memory early for what their next rounds need), `NO_COLOR`; for programs `CYPRA_NOTES=off` (no note when a parallel loop runs in order, see section 11, nor when a handler of a web server changes data that only its own connection sees), `CYPRA_THREADS` (most threads of a parallel loop, a loop shared by `--cores` or a big matrix product; default: one for each logical
 processor) and `CYPRA_CPU` (`basic`, `v2` or `v3`: do without the instructions of newer processors, for tests; `v2+clmul`, `v3+sha+clmul`: but with the named special ones).
 
 A program made by `cypra build` runs on every processor of its kind and uses what the one it runs on can do: functions with loops over numbers that gain from AVX2 are

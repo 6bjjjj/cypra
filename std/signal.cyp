@@ -9,9 +9,9 @@
 # comes twice, it ends. There is no alarm(). `frame` is always None.
 
 extern def cys_signal_function(f: fn(int) -> None)
-extern def cys_signal_use(number: int, use: int)
-extern def cys_signal_raise(number: int)
-extern def cys_platform() -> str
+extern def cys_signal_use(number: int, use: int) threadsafe
+extern def cys_signal_raise(number: int) threadsafe
+extern def cys_platform() -> str threadsafe
 import time as _time
 _WINDOWS = cys_platform() == "windows"
 

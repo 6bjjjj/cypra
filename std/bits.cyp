@@ -6,52 +6,52 @@
 #
 # Everything is little endian. Python does this with struct.pack and unpack; the functions here take one number without a tuple around it.
 
-extern "bits.h" def cyb_f32(x: u32) -> f32
-extern "bits.h" def cyb_f64(x: int) -> float
-extern "bits.h" def cyb_u32(x: f32) -> u32
-extern "bits.h" def cyb_i64(x: float) -> int
-extern "bits.h" def cyb_half(x: u16) -> f32
-extern "bits.h" def cyb_word(x: int) -> u64
-extern "bits.h" def cyb_int(x: u64) -> int
-extern "bits.h" def cyb_load16(b: list[u8], i: int) -> u16
-extern "bits.h" def cyb_load32(b: list[u8], i: int) -> u32
-extern "bits.h" def cyb_load64(b: list[u8], i: int) -> u64
-extern "bits.h" def cyb_store16(b: list[u8], i: int, x: u16)
-extern "bits.h" def cyb_store32(b: list[u8], i: int, x: u32)
-extern "bits.h" def cyb_store64(b: list[u8], i: int, x: u64)
-extern "bits.h" def cyb_append(b: list[u8], x: u64, n: int)
-extern "bits.h" def cyb_low(x: u64) -> int
-extern "bits.h" def cyb_high(x: u64) -> int
-extern "bits.h" def cyb_swap(x: u64) -> u64
-extern "bits.h" def cyb_mul_high(a: u64, b: u64) -> u64
-extern "bits.h" def cyb_load128(b: list[u8], i: int) -> Block
-extern "bits.h" def cyb_store128(b: list[u8], i: int, x: Block)
-extern "bits.h" def cyb_xor(a: Block, b: Block) -> Block
-extern "bits.h" def cyb_and(a: Block, b: Block) -> Block
-extern "bits.h" def cyb_or(a: Block, b: Block) -> Block
-extern "bits.h" def cyb_add16(a: Block, b: Block) -> Block
-extern "bits.h" def cyb_add32(a: Block, b: Block) -> Block
-extern "bits.h" def cyb_low8(a: Block) -> Block
-extern "bits.h" def cyb_high8(a: Block) -> Block
-extern "bits.h" def cyb_sum8(a: Block) -> Block
-extern "bits.h" def cyb_add64(a: Block, b: Block) -> Block
-extern "bits.h" def cyb_shift32(a: Block, n: int) -> Block
-extern "bits.h" def cyb_shift64(a: Block, n: int) -> Block
-extern "bits.h" def cyb_turn32(a: Block, n: int) -> Block
-extern "bits.h" def cyb_turn64(a: Block, n: int) -> Block
-extern "bits.h" def cyb_next32(a: Block, b: Block) -> Block
-extern "bits.h" def cyb_swap32(a: Block) -> Block
-extern "bits.h" def cyb_swap64(a: Block) -> Block
-extern "bits.h" def cyb_swap128(a: Block) -> Block
-extern "bits.h" def cyb_has_sha() -> bool
-extern "bits.h" def cyb_has_clmul() -> bool
-extern "bits.h" def cyb_sha256_rounds(x: Block, y: Block, w: Block) -> Block
-extern "bits.h" def cyb_sha256_words(a: Block, b: Block, c: Block, d: Block) -> Block
-extern "bits.h" def cyb_sha1_e(before: Block, w: Block) -> Block
-extern "bits.h" def cyb_sha1_rounds(s: Block, w: Block, kind: int) -> Block
-extern "bits.h" def cyb_sha1_words(a: Block, b: Block, c: Block, d: Block) -> Block
-extern "bits.h" def cyb_clmul_low(a: Block, b: Block) -> Block
-extern "bits.h" def cyb_clmul_high(a: Block, b: Block) -> Block
+extern "bits.h" def cyb_f32(x: u32) -> f32 threadsafe
+extern "bits.h" def cyb_f64(x: int) -> float threadsafe
+extern "bits.h" def cyb_u32(x: f32) -> u32 threadsafe
+extern "bits.h" def cyb_i64(x: float) -> int threadsafe
+extern "bits.h" def cyb_half(x: u16) -> f32 threadsafe
+extern "bits.h" def cyb_word(x: int) -> u64 threadsafe
+extern "bits.h" def cyb_int(x: u64) -> int threadsafe
+extern "bits.h" def cyb_load16(b: list[u8], i: int) -> u16 threadsafe
+extern "bits.h" def cyb_load32(b: list[u8], i: int) -> u32 threadsafe
+extern "bits.h" def cyb_load64(b: list[u8], i: int) -> u64 threadsafe
+extern "bits.h" def cyb_store16(b: list[u8], i: int, x: u16) threadsafe changes b
+extern "bits.h" def cyb_store32(b: list[u8], i: int, x: u32) threadsafe changes b
+extern "bits.h" def cyb_store64(b: list[u8], i: int, x: u64) threadsafe changes b
+extern "bits.h" def cyb_append(b: list[u8], x: u64, n: int) threadsafe changes b
+extern "bits.h" def cyb_low(x: u64) -> int threadsafe
+extern "bits.h" def cyb_high(x: u64) -> int threadsafe
+extern "bits.h" def cyb_swap(x: u64) -> u64 threadsafe
+extern "bits.h" def cyb_mul_high(a: u64, b: u64) -> u64 threadsafe
+extern "bits.h" def cyb_load128(b: list[u8], i: int) -> Block threadsafe
+extern "bits.h" def cyb_store128(b: list[u8], i: int, x: Block) threadsafe changes b
+extern "bits.h" def cyb_xor(a: Block, b: Block) -> Block threadsafe
+extern "bits.h" def cyb_and(a: Block, b: Block) -> Block threadsafe
+extern "bits.h" def cyb_or(a: Block, b: Block) -> Block threadsafe
+extern "bits.h" def cyb_add16(a: Block, b: Block) -> Block threadsafe
+extern "bits.h" def cyb_add32(a: Block, b: Block) -> Block threadsafe
+extern "bits.h" def cyb_low8(a: Block) -> Block threadsafe
+extern "bits.h" def cyb_high8(a: Block) -> Block threadsafe
+extern "bits.h" def cyb_sum8(a: Block) -> Block threadsafe
+extern "bits.h" def cyb_add64(a: Block, b: Block) -> Block threadsafe
+extern "bits.h" def cyb_shift32(a: Block, n: int) -> Block threadsafe
+extern "bits.h" def cyb_shift64(a: Block, n: int) -> Block threadsafe
+extern "bits.h" def cyb_turn32(a: Block, n: int) -> Block threadsafe
+extern "bits.h" def cyb_turn64(a: Block, n: int) -> Block threadsafe
+extern "bits.h" def cyb_next32(a: Block, b: Block) -> Block threadsafe
+extern "bits.h" def cyb_swap32(a: Block) -> Block threadsafe
+extern "bits.h" def cyb_swap64(a: Block) -> Block threadsafe
+extern "bits.h" def cyb_swap128(a: Block) -> Block threadsafe
+extern "bits.h" def cyb_has_sha() -> bool threadsafe
+extern "bits.h" def cyb_has_clmul() -> bool threadsafe
+extern "bits.h" def cyb_sha256_rounds(x: Block, y: Block, w: Block) -> Block threadsafe
+extern "bits.h" def cyb_sha256_words(a: Block, b: Block, c: Block, d: Block) -> Block threadsafe
+extern "bits.h" def cyb_sha1_e(before: Block, w: Block) -> Block threadsafe
+extern "bits.h" def cyb_sha1_rounds(s: Block, w: Block, kind: int) -> Block threadsafe
+extern "bits.h" def cyb_sha1_words(a: Block, b: Block, c: Block, d: Block) -> Block threadsafe
+extern "bits.h" def cyb_clmul_low(a: Block, b: Block) -> Block threadsafe
+extern "bits.h" def cyb_clmul_high(a: Block, b: Block) -> Block threadsafe
 
 @inline
 def f32_from(b: u32) -> f32: return cyb_f32(b)

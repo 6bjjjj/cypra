@@ -1,0 +1,17 @@
+exit 0
+[8, 6, 12, 16]
+{'a': [1, 2, 3, 4]}
+(1, [1, 2, 3, 4])
+[6, 11, 11, 11]
+[3, 5, 5, 5]
+[11, 11, 11, 11]
+par_note_holders.cyp:10: note: this parallel loop runs in order on one core: 'out' is part of 'w', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_note_holders.cyp:12: note: this parallel loop runs in order on one core: 'out' is part of 'd', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_note_holders.cyp:14: note: this parallel loop runs in order on one core: 'out' is part of 't', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_note_holders.cyp:16: note: this parallel loop runs in order on one core: 'out' is part of 'p', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_note_holders.cyp:19: note: this parallel loop runs in order on one core: 'out' is part of 'rows', which the loop uses, too
+hint: write into a list of its own, and store that after the loop

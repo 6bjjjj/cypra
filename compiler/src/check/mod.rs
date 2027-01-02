@@ -4,9 +4,11 @@ mod builtins;
 mod calls;
 mod classes;
 mod closing;
+pub mod early;
 mod exprs;
 mod fuse_card;
 mod finish;
+mod guesses;
 mod format;
 pub mod keywords;
 mod late;
@@ -162,6 +164,12 @@ pub struct Inst {
     pub raises: bool,
     /// Parameters whose value is a literal in this version.
     pub known: Vec<Option<TX>>,
+    /// Questions about types that were not known yet, see early.rs
+    pub asked: Vec<early::Asked>,
+    /// Such a question was answered for a type that no value has: other instances of the function must not use this body.
+    pub blind: bool,
+    /// Its types as they were known when it was made, `list[?]`: blind instances share their body with those that knew as little.
+    pub seen_as: String,
 }
 
 pub struct Virt {
@@ -349,6 +357,16 @@ pub struct Checker {
     pub item_map: HashMap<usize, u32>,
     pub insts: Vec<Inst>,
     pub inst_map: HashMap<InstKey, InstId>,
+    /// Questions about types that were not known yet, outside of functions: see early.rs
+    pub asked: Vec<early::Asked>,
+    /// See guesses.rs: values that do not agree with a guess; what this check has learnt from them; what did not help
+    pub hits: Vec<(u32, Ty)>,
+    pub trial: Vec<widen::Spot>,
+    pub banned: HashSet<widen::Spot>,
+    /// Types from an earlier check that were guesses; what a stored value has corrected once
+    pub loose: HashSet<widen::Spot>,
+    pub tried: HashSet<widen::Spot>,
+    pub loosely: bool,
     pub virts: Vec<Virt>,
     /// Virtual calls whose receiver had an open type when the class was offered to them, see `offer_again`
     pub undecided: Vec<(u32, Ty)>,
@@ -382,6 +400,8 @@ pub struct Checker {
     pub lossy: bool,
     /// Versions of functions with *args and **kwargs; the original definition is kept so that its address stays unique.
     pub spreads: HashMap<spread::SpreadKey, (Rc<FuncDef>, Rc<FuncDef>)>,
+    /// Names of attributes that some __init__ stores before it calls the one of its parent, see stored_early
+    pub born: HashSet<String>,
     /// Versions of functions with `Literal` parameters, by definition and values.
     pub literals: HashMap<(usize, String), (Rc<FuncDef>, Rc<FuncDef>)>,
     pub counter: u32,
@@ -410,6 +430,8 @@ pub struct Checker {
     pub late_classes: Vec<Ty>,
     /// Parallel loops at module level: loop, private copy, global variable.
     pub par_globals: Vec<(Span, LocalId, u32)>,
+    /// Is there a file math.h beside one of the modules of the program? Asked for once, see `of_math`.
+    pub own_math: std::cell::OnceCell<bool>,
     /// Inside a module-level assignment.
     pub postpone: bool,
     /// Specialisations of each function that are being checked right now.
@@ -502,6 +524,28 @@ pub fn def_key(d: &Rc<FuncDef>) -> usize {
     Rc::as_ptr(d) as usize
 }
 impl Checker {
+    /// May several threads call this C function at the same time? Its declaration says so, and for the functions of math.h on numbers the C standard.
+    pub fn for_threads(&self, i: u32) -> bool {
+        self.externs[i as usize].def.ext.as_ref().is_some_and(|x| x.threadsafe) || self.of_math(i) && !self.writes_sign(i)
+    }
+    /// A function of the system's header of mathematical functions that gets and gives numbers: nothing but its result comes out. (modf() and frexp() write through an address, and a
+    /// file math.h of the program is a header like any other; the library always means the system's.)
+    pub fn of_math(&self, i: u32) -> bool {
+        let e = &self.externs[i as usize];
+        let number = |t: &Ty| matches!(self.t.k(*t), TyK::Int(_) | TyK::F64 | TyK::F32 | TyK::Bool);
+        e.def.ext.as_ref().is_some_and(|x| x.header.as_deref() == Some("math.h")) && number(&e.ret) && e.params.iter().all(number)
+            && (!*self.own_math.get_or_init(|| self.modules.iter().any(|m| !m.is_std && std::path::Path::new(&crate::diag::source_path(m.file)).with_file_name("math.h").is_file()))
+                || self.modules.iter().any(|m| m.is_std && m.file == e.def.span.file))
+    }
+    /// lgamma() and its old name gamma() write the sign into a variable that all threads have in common.
+    pub fn writes_sign(&self, i: u32) -> bool {
+        matches!(self.externs[i as usize].def.name.trim_start_matches("__builtin_").trim_end_matches(['f', 'l']), "lgamma" | "gamma")
+    }
+    /// Does this C function write into the list that is its argument `k`? Without a written promise yes.
+    pub fn c_changes(&self, i: u32, k: usize) -> bool {
+        let d = &self.externs[i as usize].def;
+        d.ext.as_ref().is_none_or(|x| !x.threadsafe || d.params.get(k).is_none_or(|p| x.changes.contains(&p.name)))
+    }
     /// The name of an extern function of runtime/bits.h: the compiler knows what these do with their lists.
     pub fn bits_function(&self, i: u32) -> Option<&str> {
         let d = &self.externs[i as usize].def;
@@ -591,11 +635,11 @@ impl Checker {
         Checker {
             t: Types::new(), modules: vec![], order: vec![], prelude: 0, aliases: vec![], globals: vec![], classes: vec![],
             class_insts: vec![], handing: vec![], class_map: HashMap::new(), items: vec![], item_map: HashMap::new(), insts: vec![],
-            inst_map: HashMap::new(), virts: vec![], undecided: vec![], virt_map: HashMap::new(), externs: vec![], extern_map: HashMap::new(),
+            inst_map: HashMap::new(), asked: vec![], hits: vec![], trial: vec![], banned: HashSet::new(), loose: HashSet::new(), tried: HashSet::new(), loosely: false, virts: vec![], undecided: vec![], virt_map: HashMap::new(), externs: vec![], extern_map: HashMap::new(),
             inits: vec![], tests: vec![], pending_tests: vec![], needs: vec![], checking: vec![], need_done: HashMap::new(), dunders: HashMap::new(), changed_structs: HashSet::new(),
-            was_class: HashSet::new(), remarks: vec![], nones: HashMap::new(), uses_threads: false, uses_python: false, spreads: HashMap::new(), literals: HashMap::new(), counter: 0,
+            was_class: HashSet::new(), remarks: vec![], nones: HashMap::new(), uses_threads: false, uses_python: false, spreads: HashMap::new(), born: HashSet::new(), literals: HashMap::new(), counter: 0,
             depth: 0, default_depth: 0, late_checks: vec![], nesting: HashMap::new(), vain: HashMap::new(), deferred: vec![], setters: HashSet::new(), properties: None, testing: false,
-            py_slices: false, none_var: None, init_types: HashMap::new(), late_classes: vec![], par_globals: vec![], postpone: false, spawned: vec![], channels: vec![], par_calls: vec![],
+            py_slices: false, none_var: None, init_types: HashMap::new(), late_classes: vec![], par_globals: vec![], own_math: Default::default(), postpone: false, spawned: vec![], channels: vec![], par_calls: vec![],
             hints: HashMap::new(), untrue: HashMap::new(), news: HashMap::new(), retyped: vec![], trimmed: HashMap::new(), empty_versions: HashSet::new(), created: HashSet::new(),
             class_var_set: None, class_globals: HashMap::new(), throws_into: false, rebound: HashMap::new(), literal_args: vec![], kids_of: Default::default(), lines: HashMap::new(),
             casts: HashMap::new(), json_defs: HashMap::new(), fuse_defs: HashMap::new(), fuse_module: None, lossy: false, throws_any: false, iterator: false,
@@ -1006,7 +1050,7 @@ impl Checker {
         let ints = self.t.list(INT);
         let pair = self.t.mk(TyK::Tuple(vec![INT, INT]));
         for t in [INT, STR, ints, pair] {
-            open.iter().for_each(|v| self.t.vars[*v as usize].bound = Some(t));
+            open.iter().for_each(|v| (self.t.vars[*v as usize].bound, self.t.vars[*v as usize].guess) = (Some(t), true));
             self.literal_args = known.clone();
             let r = self.instantiate_once(fx, def, module, self_ty, item, params.clone(), tparams.clone(), at);
             if r.is_ok() || !self.news.is_empty() {
@@ -1092,7 +1136,7 @@ impl Checker {
         let id = self.insts.len() as InstId;
         self.insts.push(Inst {
             def: def.clone(), module, self_ty, item, tparams: tp, params, ret, done: false, body: Body::default(), is_gen: def.is_gen,
-            name, ret_used: false, from: Some((at, self.checking.last().copied())), raises: false, known,
+            name, ret_used: false, from: Some((at, self.checking.last().copied())), raises: false, known, asked: vec![], blind: false, seen_as: String::new(),
         });
         if self.insts[id as usize].def.ret.is_none() && !self.hints.is_empty() {
             let s = self.result_spot(id);
@@ -1104,13 +1148,18 @@ impl Checker {
         *self.nesting.entry(def_key(def)).or_insert(0) += 1;
         self.depth += 1;
         self.checking.push(id);
-        let r = self.check_body(id);
+        let outer_place = self.t.place;
+        self.insts[id as usize].seen_as = self.insts[id as usize].params.iter().chain(&self.insts[id as usize].self_ty).map(|p| self.t.show(*p)).collect::<Vec<_>>().join(", ");
+        let home = self.home(id);
+        let r = self.check_body(id, home);
+        self.t.place = outer_place;
         self.checking.pop();
         *self.nesting.get_mut(&def_key(def)).unwrap() -= 1;
         self.depth -= 1;
         self.insts[id as usize].done = true;
         if r.is_err() {
             self.inst_map.remove(&key);
+            self.insts[id as usize].asked.clear();
         }
         let unknown = self.insts[id as usize].params.clone().into_iter().any(|p| self.t.open_var(p).is_some());
         r.map_err(|e| {
@@ -1169,7 +1218,7 @@ impl Checker {
         }
     }
 
-    fn check_body(&mut self, id: InstId) -> Res<()> {
+    fn check_body(&mut self, id: InstId, home: u64) -> Res<()> {
         let def = self.insts[id as usize].def.clone();
         let Some(body) = &def.body else { return Ok(()) };
         let mut overrides: HashMap<(String, u32), Ty> = HashMap::new();
@@ -1180,6 +1229,8 @@ impl Checker {
         for _ in 0..40 {
             self.counter = 0;
             self.retyped.clear();
+            self.enter_place(home);
+            self.insts[id as usize].asked.clear();
             let mut fx = self.new_fx(id);
             fx.learn = learn;
             fx.overrides = std::mem::take(&mut overrides);
@@ -1432,6 +1483,88 @@ impl Checker {
         out.into_iter().map(|x| (x.1, x.2, x.3)).collect()
     }
 
+    /// `def __init__(self, size): self.size = size; super().__init__()` with `size = 3` in the class above: its __init__ must not give the object the 3 again. Fields
+    /// with such a name get their default when the object is made, and not at the beginning of the __init__ of their class.
+    pub fn stored_early(&mut self) {
+        /// Does it call an __init__ of a class above?
+        fn goes_up(s: &Stmt) -> bool {
+            fn ex(e: &Expr) -> bool {
+                let mut r = matches!(&e.kind, EK::Call(f, _) if matches!(&f.kind, EK::Attr(_, n) if n.starts_with("__init__")));
+                syntax::each_expr(e, &mut |x| r |= ex(x));
+                r
+            }
+            let hit = std::cell::Cell::new(false);
+            syntax::each_part(s, &mut |e| if ex(e) { hit.set(true) }, &mut |b| if b.iter().any(goes_up) { hit.set(true) });
+            hit.get()
+        }
+        /// The attributes that it stores in the object, and whether it calls a method of it or gives it to somebody
+        fn stored(b: &[Stmt], me: &str) -> (Vec<String>, bool) {
+            let own = |e: &Expr| matches!(&e.kind, EK::Name(n) if n == me);
+            fn target(t: &Expr, me: &str, names: &mut Vec<String>) {
+                match &t.kind {
+                    EK::Attr(b, n) if matches!(&b.kind, EK::Name(x) if x == me) => names.push(n.clone()),
+                    EK::Tuple(v) | EK::List(v) => v.iter().for_each(|x| target(x, me, names)),
+                    EK::Star(x) | EK::Paren(x) => target(x, me, names),
+                    _ => {}
+                }
+            }
+            fn open(e: &Expr, own: &dyn Fn(&Expr) -> bool) -> bool {
+                match &e.kind {
+                    EK::Attr(b, _) if own(b) => false,
+                    EK::Call(f, a) => {
+                        let up = matches!(&f.kind, EK::Attr(_, n) if n.starts_with("__init__"));
+                        !up && matches!(&f.kind, EK::Attr(b, _) if own(b)) || open(f, own) || a.iter().any(|a| !(up && own(&a.value)) && open(&a.value, own))
+                    }
+                    _ if own(e) => true,
+                    _ => {
+                        let mut r = false;
+                        syntax::each_expr(e, &mut |x| r |= open(x, own));
+                        r
+                    }
+                }
+            }
+            let (mut names, mut out) = (vec![], false);
+            for s in b {
+                match &s.kind {
+                    SK::Assign(t, _) => t.iter().for_each(|t| target(t, me, &mut names)),
+                    SK::AugAssign(t, ..) | SK::AnnAssign(t, ..) | SK::For { target: t, .. } => target(t, me, &mut names),
+                    SK::With(items, _) => items.iter().filter_map(|i| i.1.as_ref()).for_each(|t| target(t, me, &mut names)),
+                    _ => {}
+                }
+                let parts = std::cell::RefCell::new((vec![], false));
+                syntax::each_part(s, &mut |e| if open(e, &own) { parts.borrow_mut().1 = true }, &mut |b| {
+                    let (n, o) = stored(b, me);
+                    let mut p = parts.borrow_mut();
+                    p.0.extend(n);
+                    p.1 |= o;
+                });
+                let (n, o) = parts.into_inner();
+                names.extend(n);
+                out |= o;
+            }
+            (names, out)
+        }
+        let mut born = HashSet::new();
+        for c in 0..self.classes.len() {
+            if self.modules[self.classes[c].module].is_std { continue }
+            let def = self.classes[c].def.clone();
+            let Some(m) = def.methods.iter().find(|m| m.name == "__init__") else { continue };
+            let (Some(b), Some(me)) = (&m.body, m.params.first()) else { continue };
+            let Some(at) = b.iter().position(goes_up) else { continue };
+            let (names, open) = stored(&b[..=at], &me.name);
+            born.extend(names);
+            if open {
+                for k in self.classes.iter().filter(|k| !self.modules[k.module].is_std) {
+                    for m in &k.def.methods {
+                        if let (Some(b), Some(me)) = (&m.body, m.params.first()) { born.extend(stored(b, &me.name).0) }
+                    }
+                }
+            }
+        }
+        self.born = born;
+    }
+    pub fn at_birth(&self, f: &FieldInfo) -> bool { f.default.is_some() && self.born.contains(&f.name) && !self.modules[f.module].is_std }
+
     /// Fields with a default get it before the body of `__init__` runs.
     fn init_defaults(&mut self, fx: &mut Fx, has_self: bool) -> Res<Vec<TS>> {
         let (Some(ty), true) = (fx.init_of, has_self) else { return Ok(vec![]) };
@@ -1450,6 +1583,10 @@ impl Checker {
         let mut out = vec![];
         for i in first..self.class_insts[ci].fields.len() {
             let f = self.class_insts[ci].fields[i].clone();
+            if self.at_birth(&f) {
+                fx.flow.assigned.insert(Var::F(i as u32));
+                continue;
+            }
             if let Some(d) = &f.default {
                 let mut v = self.default_value(fx, d, f.module, &env, Some(f.ty), &format!("field '{}'", f.name))?;
                 for (k, d, m) in self.changed_defaults(ty, &f.name) {
@@ -1543,9 +1680,12 @@ impl Checker {
         let mut overrides = HashMap::new();
         let (mut learn, mut taught, first_counter, mut unknown) = (false, None::<Error>, self.counter, vec![]);
         // (a Python program that does not call its main() does not want it to run)
+        let asked_before = self.asked.len();
         let calls_main = entry && !crate::diag::source_path(self.modules[m].file).ends_with(".py") && matches!(self.modules[m].names.get("main"), Some(Sym::Func(f)) if f.params.is_empty())
             && !stmts.iter().any(|s| syntax::mentions_call(s, "main"));
         for _ in 0..40 {
+            self.asked.truncate(asked_before);
+            self.enter_place(m as u64 + 1);
             let def = Rc::new(FuncDef {
                 name: format!("<module {}>", self.modules[m].name), tparams: vec![], params: vec![], ret: None, body: None, decorators: vec![],
                 is_gen: false, is_lambda: false, ext: None, span,
@@ -1553,7 +1693,7 @@ impl Checker {
             let id = self.insts.len() as InstId;
             self.insts.push(Inst {
                 def, module: m, self_ty: None, item: None, tparams: HashMap::new(), params: vec![], ret: UNIT, done: true, body: Body::default(),
-                is_gen: false, name: if entry { "<main>".into() } else { format!("<module {}>", self.modules[m].name) }, ret_used: false, from: None, raises: false, known: vec![],
+                is_gen: false, name: if entry { "<main>".into() } else { format!("<module {}>", self.modules[m].name) }, ret_used: false, from: None, raises: false, known: vec![], asked: vec![], blind: false, seen_as: String::new(),
             });
             let mut fx = self.new_fx(id);
             fx.is_module = true;

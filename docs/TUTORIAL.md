@@ -607,7 +607,16 @@ print(cbrt(27.0))
 3.0
 ```
 
-This is the only door out of the safety guarantees, because Cypra does not check C code.
+This is the only door out of the safety guarantees, because Cypra does not check C code. So a C function is refused in parallel code until you vouch for it. Write `threadsafe` behind the
+declaration when several threads may call it at the same time, and `threadsafe changes a` when it also writes into the list `a`:
+
+```python
+extern "stdlib.h" def llabs(x: int) -> int threadsafe
+print(parallel [llabs(-i) for i in range(5)])
+```
+```text
+[0, 1, 2, 3, 4]
+```
 
 ## 15. From Python to Cypra
 

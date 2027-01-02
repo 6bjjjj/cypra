@@ -214,6 +214,11 @@ pub fn arguments(text: &str, at: usize) -> Vec<&str> {
     out
 }
 
+/// Is there an identifier that begins with one of these? Not in texts and comments, where names of the program stand, too.
+pub fn mentions(code: &str, starts: &[&str]) -> bool {
+    starts.iter().any(|s| code.contains(s)) && words(code).iter().any(|w| starts.iter().any(|s| code[w.0 as usize..w.1 as usize].starts_with(s)))
+}
+
 /// The name that a declaration declares.
 pub fn declared(text: &str) -> &str {
     let b = text.as_bytes();

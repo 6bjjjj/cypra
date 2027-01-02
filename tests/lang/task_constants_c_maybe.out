@@ -1,0 +1,8 @@
+exit 1
+task_constants_c_maybe.cyp:6:18: error: spawned code uses the global variable 'LIMIT', which other threads may change
+ 6 |     tasks.append(spawn work())
+                      ^^^^^
+  hint: give it its value before the first task starts, or pass the value as an argument
+task_constants_c_maybe.cyp:3:27: note: it may be assigned while the task is running
+ 3 | def work() -> int: return LIMIT
+                               ^^^^^

@@ -77,7 +77,7 @@ fn by_member(c: &ClassDef, n: &str, vals: Vec<Expr>, property: bool) -> Rc<FuncD
 }
 
 /// `class Color(Enum): RED = 1`
-pub fn finish_enum(c: &mut ClassDef, base: &str) -> Res<()> {
+pub fn finish_enum(c: &mut ClassDef, base: &str, mixed: bool) -> Res<()> {
     let sp = c.span;
     // a second name for a value stands for the first one
     let (mut keep, mut vals): (Vec<Variant>, Vec<Expr>) = (vec![], vec![]);
@@ -120,6 +120,11 @@ pub fn finish_enum(c: &mut ClassDef, base: &str) -> Res<()> {
     let plain = base == "StrEnum" || numbers;
     let mut src = format!("def __repr__(self): return f\"<{}.{{self.name}}: {{self.value!r}}>\"\n", c.name);
     src += &if plain { "def __str__(self): return str(self.value)\n".to_string() } else { format!("def __str__(self): return \"{}.\" + self.name\n", c.name) };
+    if plain || mixed {
+        src += "def _is_plain(self): return True\n"; // for json: the value stands for the member
+    } else {
+        src += "def _is_member(self): return True\n"; // and here it does not
+    }
     if numbers {
         src += "def __int__(self): return int(self.value)\ndef __index__(self): return int(self.value)\ndef __format__(self, spec): return format(int(self.value), spec)\ndef __hash__(self): return hash(int(self.value))\n";
         for (n, op) in [("eq", "=="), ("ne", "!="), ("lt", "<"), ("le", "<="), ("gt", ">"), ("ge", ">="), ("add", "+"), ("sub", "-"), ("mul", "*"), ("floordiv", "//"), ("mod", "%"), ("truediv", "/")] {

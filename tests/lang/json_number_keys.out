@@ -1,0 +1,22 @@
+exit 0
+get 1 TypeError the keys of a document are texts: ask for '1', not for the value 1
+get 1.0 TypeError the keys of a document are texts: ask for '1', not for the value 1.0
+get True TypeError the keys of a document are texts: ask for '1', not for the value True
+get False TypeError the keys of a document are texts: ask for '0', not for the value False
+get -0.0 TypeError the keys of a document are texts: ask for '0', not for the value -0.0
+get 2.5 TypeError the keys of a document are texts: ask for '2.5', not for the value 2.5
+2.0 in TypeError the keys of a document are texts: ask for '2', not for the value 2.0
+[2] TypeError the keys of a document are texts: ask for '2', not for the value 2
+pop 2 TypeError the keys of a document are texts: ask for '2', not for the value 2
+get 7 None
+get 7 no no
+7 in False
+[7] KeyError 7
+pop 7 KeyError 7
+text low20Truehalf
+of a document TypeError the keys of a document are texts: ask for '1', not for the value 1
+of a document TypeError the keys of a document are texts: ask for '2', not for the value 2
+of a document no limit
+big TypeError the keys of a document are texts: ask for '9007199254740993', not for the value 9007199254740993
+big missing None
+3 {'1': 'low', '2': 20, '0': 'none'}

@@ -298,7 +298,7 @@ impl Gen<'_> {
         debug_assert!(ps[0] == me);
         self.c.insts.push(Inst {
             def: Rc::new(def), module: x.module, self_ty: None, item: None, tparams: HashMap::new(), params: ps, ret: last.ret, done: true, body: Body { locals, params, stmts },
-            is_gen: false, name, ret_used: false, from: None, raises: false, known: vec![],
+            is_gen: false, name, ret_used: false, from: None, raises: false, known: vec![], asked: vec![], blind: false, seen_as: String::new(),
         });
         if last.uses.iter().any(|u| u.raises) {
             self.quiet.insert(id);

@@ -16,11 +16,10 @@ CY_ONE struct {
   HWND control, window;            /* the control window only takes requests */
   HDC dc;                          /* of the window, used by the program's thread */
   HGLRC rc;
-  LARGE_INTEGER frequency;
-  HANDLE timer;
   /* only the window's thread uses what follows */
   i32 flags;
-  bool shown, focus, inside, relative, grabbed, cursor_on, drawn;
+  bool shown, focus, inside, relative, grabbed, cursor_on;
+  bool drawn;                      /* written by the program's thread as well, in one piece */
   HCURSOR cursor, own_cursor;
   HICON icon;
   i32 mx, my, buttons;
@@ -35,20 +34,19 @@ CY_ONE struct {
 static void cys_wlock(void) { AcquireSRWLockExclusive(&cyww.lock); }
 static void cys_wunlock(void) { ReleaseSRWLockExclusive(&cyww.lock); }
 static i64 cys_wnow(void) {
-  LARGE_INTEGER c;
-  if (!cyww.frequency.QuadPart) QueryPerformanceFrequency(&cyww.frequency);
+  LARGE_INTEGER c, each;
+  QueryPerformanceFrequency(&each);
   QueryPerformanceCounter(&c);
-  const i64 f = cyww.frequency.QuadPart;
+  const i64 f = each.QuadPart;
   return c.QuadPart / f * 1000000000 + c.QuadPart % f * 1000000000 / f;
 }
-static void cys_wsleep(i64 ns) {
-  if (!cyww.timer) {
-    cyww.timer = CreateWaitableTimerExW(NULL, NULL, 2 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
-    if (!cyww.timer) cyww.timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
-  }
+static void cys_wsleep(i64 ns) { /* a timer of its own for each pause: several threads may wait, and a timer wakes only one */
+  HANDLE timer = CreateWaitableTimerExW(NULL, NULL, 2 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+  if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
   LARGE_INTEGER due = { .QuadPart = -(ns / 100) };
-  if (cyww.timer && SetWaitableTimer(cyww.timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(cyww.timer, INFINITE);
+  if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, INFINITE);
   else Sleep((DWORD)(ns / 1000000));
+  if (timer) CloseHandle(timer);
 }
 
 /* Real pixels instead of a picture that Windows enlarges. For the whole program, and if that is too late for this thread */
@@ -290,7 +288,7 @@ static LRESULT CALLBACK cyww_proc(HWND w, UINT msg, WPARAM a, LPARAM l) {
       return 0;
     }
     case WM_ERASEBKGND:
-      if (!cyww.drawn) { RECT r; GetClientRect(w, &r); FillRect((HDC)a, &r, GetStockObject(BLACK_BRUSH)); }
+      if (!__atomic_load_n(&cyww.drawn, __ATOMIC_RELAXED)) { RECT r; GetClientRect(w, &r); FillRect((HDC)a, &r, GetStockObject(BLACK_BRUSH)); }
       return 1;
     case WM_PAINT: ValidateRect(w, NULL); cyww_say(CYW_EXPOSED, 0, 0, 0, 0, 0); return 0;
     case WM_CLOSE: cyww_say(CYW_CLOSE, 0, 0, 0, 0, 0); return 0;
@@ -351,10 +349,11 @@ static bool cyww_make(const CywwOpen* o) {
   }
   cyww.cursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
   cyww.cursor_on = true;
-  cyww.relative = cyww.grabbed = cyww.focus = cyww.inside = cyww.known_place = cyww.absolute = cyww.drawn = false;
+  cyww.relative = cyww.grabbed = cyww.focus = cyww.inside = cyww.known_place = cyww.absolute = false;
+  __atomic_store_n(&cyww.drawn, false, __ATOMIC_RELAXED);
   cyww.buttons = 0;
   memset(cyww.down, 0, sizeof cyww.down);
-  const char* wish = getenv("CYPRA_WINDOW");
+  const char* wish = cy_getenv("CYPRA_WINDOW");
   i32 flags = o->flags;
   if (wish && !strcmp(wish, "hidden")) flags |= CYW_HIDDEN;
   if (wish && !strcmp(wish, "back")) flags |= CYW_BACK;
@@ -460,7 +459,7 @@ static bool cyww_change(const CywwAsk* q) {
     case CYW_DO_MINIMIZE: if (!cyww.shown) return false; ShowWindow(w, SW_MINIMIZE); return true;
     case CYW_DO_MAXIMIZE: if (!cyww.shown) return false; ShowWindow(w, SW_MAXIMIZE); return true;
     case CYW_DO_RESTORE: if (!cyww.shown) return false; ShowWindow(w, SW_RESTORE); return true;
-    case CYW_DO_SHOW: if (getenv("CYPRA_WINDOW") && !strcmp(getenv("CYPRA_WINDOW"), "hidden")) return false; cyww.shown = q->a; ShowWindow(w, q->a ? SW_SHOW : SW_HIDE); return true;
+    case CYW_DO_SHOW: if (cy_getenv("CYPRA_WINDOW") && !strcmp(cy_getenv("CYPRA_WINDOW"), "hidden")) return false; cyww.shown = q->a; ShowWindow(w, q->a ? SW_SHOW : SW_HIDE); return true;
     case CYW_DO_COPY: {
       WCHAR* t = cyww_wide(q->p);
       bool ok = false;
@@ -551,7 +550,7 @@ static bool cys_wgraphics(const CyGlWish* wish) {
   return cygl_adopt(cyww.dc, cyww.rc, cyww.window, false, other >= 0 ? CYGL_CONTEXT(other)->group : 0) >= 0;
 }
 static void cys_wswap(void) {
-  cyww.drawn = true;
+  __atomic_store_n(&cyww.drawn, true, __ATOMIC_RELAXED);
   if (cyww.dc) cywgl.swap(cyww.dc);
   const i64 c = cygl_here();
   if (c >= 0 && CYGL_CONTEXT(c)->ndead) cygl_use(c);
@@ -562,7 +561,7 @@ static void cys_wput(const u32* pixels, i32 w, i32 h, i32 x, i32 y, i32 dw, i32 
   const BITMAPINFO b = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = w, .biHeight = -h, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
   RECT r;
   if (!cyww.dc || !GetClientRect(cyww.window, &r)) return;
-  cyww.drawn = true;
+  __atomic_store_n(&cyww.drawn, true, __ATOMIC_RELAXED);
   if (x > 0 || y > 0 || x + dw < r.right || y + dh < r.bottom) {
     const RECT around[4] = { { 0, 0, r.right, y }, { 0, y + dh, r.right, r.bottom }, { 0, y, x, y + dh }, { x + dw, y, r.right, y + dh } };
     for (i32 i = 0; i < 4; i++) if (around[i].right > around[i].left && around[i].bottom > around[i].top) FillRect(cyww.dc, &around[i], GetStockObject(BLACK_BRUSH));

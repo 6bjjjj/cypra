@@ -1,0 +1,8 @@
+exit 0
+['a'] ['a', 'b']
+['c']
+['a'] ['a', 'b']
+['c']
+[]
+handler_note.cyp:9: note: this handler of the web server changes 'words'. Every connection has its own copy, so the others do not see the change, and it is gone when the connection ends
+hint: keep the data in a file or a database, or in a task that owns it and is asked through a Channel

@@ -49,6 +49,8 @@ CyThread cy_th;
 #endif
 u64 cy_text_epoch = 1;
 bool cy_text_noted;
+void* cy_table_room(size_t n) { return calloc(1, n); }
+const void* cy_table_ready(const void** place, void* mine, size_t n) { (void)n; return *place = mine; }
 static void* catcher[5]; /* not longjmp() of the C library: on Windows that unwinds the stack and wants tables for every function on it */
 static const char fence[16] = "\xA5\xA5\xA5\xA5\xA5\xA5\xA5\xA5\xA5\xA5\xA5\xA5\xA5\xA5\xA5";
 static void arena_reset(void) {

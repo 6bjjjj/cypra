@@ -99,7 +99,7 @@ impl Checker {
         Ok(self.wrap_pre(pre, last))
     }
     /// The kinds of values whose operators Python itself defines; 0: anything else (the class of the value decides, or it may be None)
-    fn plain_kind(&self, t: Ty) -> u8 {
+    pub(super) fn plain_kind(&self, t: Ty) -> u8 {
         match self.t.k(t) {
             TyK::Int(_) | TyK::Bool | TyK::F64 | TyK::F32 => 1,
             TyK::Var(_) if self.t.is_int_lit(t) => 1,

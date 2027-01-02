@@ -13,27 +13,31 @@
 # connect_tls() opens an encrypted connection. There are no encrypted servers and there is no UDP.
 # A connection may be passed to a spawned function; from then on only one side should use and close it.
 
-extern def cys_tcp_connect(host: str, port: int, timeout: float) -> int
-extern def cys_tcp_listen(host: str, port: int, backlog: int) -> int
-extern def cys_tcp_accept(listener: int) -> int
-extern def cys_tcp_send(h: int, data: list[u8])
-extern def cys_tcp_recv(h: int, max: int) -> list[u8]
-extern def cys_tcp_close(h: int)
-extern def cys_own(h: int) -> File
-extern def cys_tcp_port(h: int) -> int
-extern def cys_tcp_poll(h: int, seconds: float) -> bool
-extern def cys_tcp_timeout(h: int, seconds: float)
-extern def cys_tcp_shutdown(h: int)
-extern def cys_tls_connect(sock: int, host: str, verify: bool) -> int
-extern def cys_tls_send(h: int, data: list[u8])
-extern def cys_tls_recv(h: int, max: int) -> list[u8]
-extern def cys_tls_close(h: int)
+extern def cys_tcp_connect(host: str, port: int, timeout: float) -> int threadsafe
+extern def cys_tcp_listen(host: str, port: int, backlog: int) -> int threadsafe
+extern def cys_tcp_accept(listener: int) -> int threadsafe
+extern def cys_tcp_send(h: int, data: list[u8]) threadsafe
+extern def cys_tcp_recv(h: int, max: int) -> list[u8] threadsafe
+extern def cys_tcp_recv_now(h: int, max: int) -> list[u8]? threadsafe
+extern def cys_tcp_close(h: int) threadsafe
+extern def cys_own(h: int) -> File threadsafe
+extern def cys_sleep(seconds: float) threadsafe
+extern def cys_tcp_port(h: int) -> int threadsafe
+extern def cys_tcp_poll(h: int, seconds: float) -> bool threadsafe
+extern def cys_tcp_timeout(h: int, seconds: float) threadsafe
+extern def cys_tcp_shutdown(h: int) threadsafe
+extern def cys_tls_connect(sock: int, host: str, verify: bool) -> int threadsafe
+extern def cys_tls_send(h: int, data: list[u8]) threadsafe
+extern def cys_tls_recv(h: int, max: int) -> list[u8] threadsafe
+extern def cys_tls_close(h: int) threadsafe
 
 type TimeoutError = _TimeoutError           # the built-in one
 # The peer closed the connection in the middle of something.
 class ConnectionClosed(ConnectionError): pass
 # The handshake failed or the certificate of the server is not valid.
 class TLSError(OSError): pass
+class _Silent(Exception): pass
+class _Rest(Exception): pass        # http.Server: the rest of a request is on its way, and the crowd collects it
 
 def _convert(e: OSError) -> OSError:
     if "timed out" in e.message: return TimeoutError("timed out")
@@ -43,9 +47,43 @@ class Connection:
     _h: int
     _buf: list[u8] = []
     _pos: int = 0                   # what is before it in _buf has been read
+    _full: bool = False             # did the last piece fill all the room that there was for it?
     closed: bool = False
     _tls: int = -1                  # handle of the TLS layer, or -1
     _own: File? = None              # closes the socket when the last object with it is gone
+    # For a server, which does not want to keep a thread for a client that says nothing. From _begin(pause) to _go_on() reading raises _Silent when nothing
+    # comes for `pause` seconds; after _rewind() everything since _begin() can be read once more, together with what comes later.
+    _pause: float = -1.0
+    _half: bool = False             # _buf holds the beginning of a request
+    _start: int = 0
+    _known: bool = False            # the system has said already that there is something to read
+    _doubt: bool = False            # http.Server: serving a request has changed something that a handler gave
+    _hand: int = 0                  # http.Server: of the thread that serves this client
+    _later: bool = False            # not all of the answer has gone, the crowd sends the rest
+    _drain: bool = False            # the client may still be sending when the connection ends
+    _final: int = 0                 # what the crowd has collected is 1: all that comes, 2: too much
+    _since: float = 0.0             # when the first part of this request came, while its head is not whole
+    _told: bool = False             # "100 Continue" has been sent for this request
+    def _begin(self, pause: float):
+        if self._pos == len(self._buf) or self._pos > 65536:
+            del self._buf[:self._pos]
+            self._pos = 0
+        self._start = self._pos
+        self._pause = pause
+    def _go_on(self):
+        self._pause = -1.0
+        self._known = False
+        self._half = False
+    def _rewind(self):
+        del self._buf[:self._start]
+        self._pos = 0
+        self._start = 0
+        self._pause = -1.0
+        self._half = len(self._buf) > 0
+    # Waits for the end of the line that was cut off, so that what is there already is not read again for every byte that comes.
+    def _rest_of_line(self):
+        n = len(self._buf)
+        if self._fill() and u8(10) not in self._buf[n:] and len(self._buf) < 65536: raise _Silent()
 
     def send(self, data: list[u8]):
         try:
@@ -54,13 +92,29 @@ class Connection:
         except OSError as e: raise _convert(e)
     def send_text(self, text: str): self.send(text.encode())
 
-    # Waits for more data and appends it to the buffer; False at the end of the stream.
-    def _fill(self) -> bool:
-        if self._pos == len(self._buf):
+    # Waits for more data and appends it to the buffer; False at the end of the stream. Most messages are short. It asks for more than `most` when the last
+    # piece was full, because then there is much on the way.
+    def _fill(self, most: int = 4096) -> bool:
+        if self._full: most = 65536
+        if self._pause >= 0.0:
+            if self._known:
+                self._known = False
+                if self._tls < 0: return self._fill_now(most)
+            elif not cys_tcp_poll(self._h, self._pause): raise _Silent()
+        elif self._pos == len(self._buf):
             self._buf.clear()
             self._pos = 0
-        try: data = cys_tls_recv(self._tls, 65536) if self._tls >= 0 else cys_tcp_recv(self._h, 65536)
+        try: data = cys_tls_recv(self._tls, 65536) if self._tls >= 0 else cys_tcp_recv(self._h, most)
         except OSError as e: raise _convert(e)
+        self._full = len(data) >= most
+        self._buf.extend(data)
+        return len(data) > 0
+    # The same when the system has said that there is something. Another thread may have read it since: then there is nothing, and nobody is to wait here for the next.
+    def _fill_now(self, most: int) -> bool:
+        try: data = cys_tcp_recv_now(self._h, most)
+        except OSError as e: raise _convert(e)
+        self._full = data is not None and len(data) >= most
+        if data is None: raise _Silent()
         self._buf.extend(data)
         return len(data) > 0
     def _take(self, n: int) -> list[u8]:
@@ -70,16 +124,16 @@ class Connection:
 
     # 1 to n bytes, as soon as there are any; empty when the peer has closed.
     def recv(self, n: int = 65536) -> list[u8]:
-        if self._pos == len(self._buf): self._fill()
+        if self._pos == len(self._buf): self._fill(max(min(n, 65536), 4096))
         return self._take(n)
     # Exactly n bytes; raises ConnectionClosed when the stream ends before.
     def read_exactly(self, n: int) -> list[u8]:
         while len(self._buf) - self._pos < n:
-            if not self._fill(): raise ConnectionClosed(f"connection closed after {len(self._buf) - self._pos} of {n} bytes")
+            if not self._fill(max(min(n - len(self._buf) + self._pos, 65536), 4096)): raise ConnectionClosed(f"connection closed after {len(self._buf) - self._pos} of {n} bytes")
         return self._take(n)
     # Everything up to the end of the stream.
     def read_all(self) -> list[u8]:
-        while self._fill(): pass
+        while self._fill(65536): pass
         return self._take(len(self._buf))
     # Up to and including `end`, or what is left at the end of the stream. Raises ValueError beyond `limit` bytes.
     def read_until(self, end: list[u8] = b"\n", limit: int = 1 << 20) -> list[u8]:
@@ -93,6 +147,21 @@ class Connection:
             done = len(buf) - self._pos
             if done > limit: raise ValueError(f"line longer than {limit} bytes")
             if not self._fill(): return self._take(done)
+    # read_until(b"\n", limit) for a server, which reads several lines for every request: how long the line is, with its "\n". It lies in _buf before _pos then.
+    def _read_line(self, limit: int) -> int:
+        done = 0
+        while True:
+            buf = self._buf
+            for i in range(self._pos + done, len(buf)):
+                if buf[i] == 10:
+                    n = i + 1 - self._pos
+                    self._pos = i + 1
+                    return n
+            done = len(buf) - self._pos
+            if done > limit: raise ValueError(f"line longer than {limit} bytes")
+            if not self._fill():
+                self._pos += done
+                return done
     # The next line with its "\n"; "" at the end of the stream.
     def readline(self, limit: int = 1 << 20) -> str: return self.read_until(b"\n", limit).decode()
     def __iter__(self) -> Iterator[str]:
@@ -168,8 +237,9 @@ class Listener:
         while True:
             try: c = self.accept()
             except OSError as e:
-                if self.is_open(): continue
-                return
+                if not self.is_open(): return
+                cys_sleep(0.01)             # no more sockets, for instance: some client will go
+                continue
             spawn _handle(c, handler)
     def is_open(self) -> bool:
         try: return cys_tcp_port(self._h) > 0

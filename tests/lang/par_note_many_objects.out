@@ -1,0 +1,5 @@
+exit 0
+[1000, 1001, 1002, 1003]
+[1200000, 1200001, 1200002, 1200003]
+par_note_many_objects.cyp:7: note: this parallel loop runs in order on one core: 'out' may be part of 'w', which the loop uses, too; there are too many objects to look at all of them
+hint: copy what the loop needs into a list before it

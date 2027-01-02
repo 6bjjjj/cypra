@@ -15,7 +15,7 @@ import bits as _bits
 
 class error(Exception): pass
 
-extern def cys_platform() -> str
+extern def cys_platform() -> str threadsafe
 _LONG = 4 if cys_platform() == "windows" else 8
 
 # The size of a code; `native` sizes are those of the C compiler

@@ -6,17 +6,17 @@
 import heapq as _heapq
 from collections import deque as _deque
 
-extern def cys_fiber_new(f: fn() -> None) -> int
-extern def cys_fiber_now() -> int
-extern def cys_fiber_switch(to: int)
-extern def cys_fiber_finish(next: int)
-extern def cys_fiber_hooks(wait: fn(int, bool, float) -> int, sleep: fn(float) -> None)
-extern def cys_fiber_poll(sockets: list[int], writes: list[u8], seconds: float) -> list[u8]
-extern def cys_time_mono() -> float
-extern def cys_signal_waits() -> bool
-extern def cys_signal_answer()
-extern def cys_signal_take() -> bool
-extern def cys_signal_functions() -> bool
+extern def cys_fiber_new(f: fn() -> None) -> int threadsafe
+extern def cys_fiber_now() -> int threadsafe
+extern def cys_fiber_switch(to: int) threadsafe
+extern def cys_fiber_finish(next: int) threadsafe
+extern def cys_fiber_hooks(wait: fn(int, bool, float) -> int, sleep: fn(float) -> None) threadsafe
+extern def cys_fiber_poll(sockets: list[int], writes: list[u8], seconds: float) -> list[u8] threadsafe
+extern def cys_time_mono() -> float threadsafe
+extern def cys_signal_waits() -> bool threadsafe
+extern def cys_signal_answer() threadsafe
+extern def cys_signal_take() -> bool threadsafe
+extern def cys_signal_functions() -> bool threadsafe
 
 # One wait of a fiber. Whatever ends it first counts: wake() or the time.
 class Wait:

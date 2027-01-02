@@ -81,7 +81,7 @@ impl Gen<'_> {
     }
     pub fn math_name(&self, i: u32) -> Option<&str> {
         let d = &self.c.externs[i as usize].def;
-        d.ext.as_ref().is_some_and(|x| x.header.as_deref() == Some("math.h")).then_some(d.name.as_str())
+        self.c.of_math(i).then_some(d.name.as_str())
     }
 
     /// Is this float never negative? `good`: variables that never are

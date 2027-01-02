@@ -12,7 +12,7 @@ import bits as _bits
 
 typecodes = "bBhHiIlLqQfd"
 _LONG = _struct.calcsize("l")
-def _low(c: str, size: int) -> int: return 0 if c.isupper() else -(1 << size * 8 - 1)
+def _low(c: str, size: int) -> int: return 0 if c.isupper() else -9223372036854775807 - 1 if size == 8 else -(1 << size * 8 - 1)
 def _high(c: str, size: int) -> int: return 9223372036854775807 if size == 8 else (1 << size * 8 - (0 if c.isupper() else 1)) - 1
 
 def array(typecode: Literal, initializer=None):

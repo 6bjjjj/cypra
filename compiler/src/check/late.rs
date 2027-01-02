@@ -17,7 +17,7 @@ pub struct Late {
 }
 
 /// Calls `f` with every attribute that a statement of `body` assigns, also in nested functions: object, name, annotation, place.
-fn stored_attrs<'a>(body: &'a [Stmt], f: &mut dyn FnMut(&'a Expr, &'a str, Option<&'a TypeExpr>, Span)) {
+pub fn stored_attrs<'a>(body: &'a [Stmt], f: &mut dyn FnMut(&'a Expr, &'a str, Option<&'a TypeExpr>, Span)) {
     fn target<'a>(t: &'a Expr, ty: Option<&'a TypeExpr>, f: &mut dyn FnMut(&'a Expr, &'a str, Option<&'a TypeExpr>, Span)) {
         match &t.kind {
             EK::Attr(b, n) => f(b, n, ty, t.span),
@@ -218,7 +218,8 @@ impl Checker {
             }
         }
         for (n, ty, sp) in found {
-            if fields.iter().any(|f| f.name == n) || n.starts_with("__") || self.name_taken(c, parent, &n)? {
+            let fresh = self.fresh_message(c, fields, &n);
+            if !fresh && (fields.iter().any(|f| f.name == n) || n.starts_with("__") || self.name_taken(c, parent, &n)?) {
                 continue;
             }
             let t = match &ty {
@@ -273,7 +274,7 @@ impl Checker {
             return Ok(None);
         }
         let ci = self.class_inst(v.ty)?;
-        Ok(self.class_insts[ci].fields.iter().position(|f| f.name == n).map(|i| (ci, i)))
+        Ok(self.class_insts[ci].fields.iter().rposition(|f| f.name == n).map(|i| (ci, i)))
     }
 
     /// `del obj.name`: the field may be missing from now on.

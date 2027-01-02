@@ -936,6 +936,7 @@ impl Checker {
                     };
                 }
                 let yes = matches!(self.t.k(core), TyK::Fn(..) | TyK::Item(_)) || (self.adt(core).is_some() && self.find_method(core, "__call__")?.is_some());
+                if !yes { self.ask_attribute(v.ty, "__call__", sp); }
                 if yes && opt { te(TX::Not(bx(te(TX::IsNone(bx(v)), BOOL, sp))), BOOL, sp) } else { self.known_of(v, te(TX::Bool(yes), BOOL, sp)) }
             }
             "format" => {
@@ -986,7 +987,14 @@ impl Checker {
                     if self.adt(r.ty).is_some() && self.find_method(r.ty, "__next__")?.is_some() { return self.drive(fx, r); }
                     r
                 } else { v };
-                let maker = match self.t.k(v.ty) { TyK::Dict(..) => "_iter_dict", TyK::Set(_) => "_iter_set", _ => "_iter" };
+                // (a list of them would not notice that the dict changes)
+                let (v, view) = match v.k {
+                    TX::Op("dict.keys", mut d) => (d.remove(0), None),
+                    TX::Op("dict.values", mut d) => (d.remove(0), Some("_iter_values")),
+                    TX::Op("dict.items", mut d) => (d.remove(0), Some("_iter_items")),
+                    _ => (v, None),
+                };
+                let maker = match self.t.k(v.ty) { _ if view.is_some() => view.unwrap(), TyK::Dict(..) => "_iter_dict", TyK::Set(_) => "_iter_set", _ => "_iter" };
                 let v = if maker != "_iter" || matches!(self.t.k(v.ty), TyK::List(_)) { v } else { self.to_list(fx, v, sp)? };
                 let Some(Sym::Func(f)) = self.modules[self.prelude].names.get(maker).cloned() else { panic!("prelude lacks {maker}") };
                 self.call_def(fx, &f, self.prelude, None, calls::te_args(vec![v]), None, sp)?
@@ -1247,6 +1255,7 @@ impl Checker {
                         }
                         let v = self.value(fx, &args[0].value, None)?;
                         let has = self.has_attribute(fx, &v, &name)?;
+                        if !has { self.ask_attribute(v.ty, &name, sp); }
                         // only classes below the type of the variable have it: the object knows
                         if !has && self.name_below(v.ty, &name) && !self.exact(fx) {
                             let (kind, d) = match args.get(2) {
@@ -2537,17 +2546,27 @@ impl Checker {
                 // the elements that can be equal to the value, with their places
                 let ts = ts.clone();
                 let x = self.value(fx, &args[0].value, None)?;
-                let number = |c: &Checker, t: Ty| c.t.is_num(t) || matches!(c.t.k(t), TyK::Bool);
-                let fits: Vec<usize> = (0..ts.len()).filter(|i| self.t.show(ts[*i]) == self.t.show(x.ty) || number(self, ts[*i]) && number(self, x.ty)).collect();
+                let none = matches!(x.k, TX::None);
+                let mut fits = vec![];
+                for (i, t) in ts.iter().enumerate() {
+                    if if none { matches!(self.t.k(*t), TyK::Opt(_)) || self.is_json(*t) } else { self.may_equal(x.ty, *t)? } {
+                        fits.push(i);
+                    }
+                }
                 let mut pre = vec![];
                 let names = fx.names.clone();
-                let (it, x) = (self.bind(fx, recv, &mut pre)?, self.bind(fx, x, &mut pre)?);
+                let it = self.bind(fx, recv, &mut pre)?;
+                let x = if none { mk_expr(EK::None, sp) } else { self.bind(fx, x, &mut pre)? };
+                let same = if none { "is None" } else { "== x" };
                 let src = if m == "count" {
-                    ["0".to_string()].into_iter().chain(fits.iter().map(|i| format!("(1 if it[{i}] == x else 0)"))).collect::<Vec<_>>().join(" + ")
+                    ["0".to_string()].into_iter().chain(fits.iter().map(|i| format!("(1 if it[{i}] {same} else 0)"))).collect::<Vec<_>>().join(" + ")
                 } else {
-                    fits.iter().map(|i| format!("{i} if it[{i}] == x else ")).collect::<String>() + "no()"
+                    fits.iter().map(|i| format!("{i} if it[{i}] {same} else ")).collect::<String>() + "no()"
                 };
-                let r = self.template(fx, &src, &[("it", it), ("x", x), ("no", name_expr("!_not_in_tuple", sp))], None, sp)?;
+                fx.uneven += 1;
+                let r = self.template(fx, &src, &[("it", it), ("x", x), ("no", name_expr("!_not_in_tuple", sp))], None, sp);
+                fx.uneven -= 1;
+                let r = r?;
                 fx.leave_names(names);
                 Ok(self.wrap_pre(pre, r))
             }

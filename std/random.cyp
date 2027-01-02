@@ -24,7 +24,7 @@ import _libm as _m
 from math import lgamma as _lgamma
 import hashlib
 
-extern def cys_random_u64() -> int
+extern def cys_random_u64() -> int threadsafe
 
 class Random:
     VERSION: int = 3            # of the state of getstate()

@@ -22,7 +22,7 @@ _count = [0]
 _all: dict[int, Thread] = {}            # by fiber
 _main: list[Thread] = []
 _ended = [False]
-extern def cys_finish_threads(f: fn() -> None)
+extern def cys_finish_threads(f: fn() -> None) at_exit
 
 class Thread:
     name: str = ""
@@ -34,8 +34,8 @@ class Thread:
     _waiting: _fibers.Waiters = _fibers.Waiters()
     # Thread(target=f, args=(1, "a")), or a subclass with a method run()
     def __init__(self, group=None, target=None, name: str? = None, args=(), kwargs: Keywords = None, daemon: bool? = None, **_kw):
-        _count[0] += 1
-        self.name = name ?? _name_for(target)
+        given = name ?? ""
+        self.name = given if given else _name_for(target)
         self.daemon = daemon ?? current_thread().daemon
         if target is not None:
             def call(): target(*args, **_kw)
@@ -77,8 +77,11 @@ class Thread:
     def __repr__(self) -> str: return f"<{type(self)}({self.name}, {'started' + (' daemon' if self.daemon else '') + ' ' + str(self._fiber + 1) if self._alive else 'stopped' if self._started else 'initial'})>"
 def _nothing(): pass
 def _name_for(target) -> str:
+    _count[0] += 1
     if target is None: return f"Thread-{_count[0]}"
-    else: return f"Thread-{_count[0]} ({target.__name__})"
+    else:
+        called = target.__name__
+        return f"Thread-{_count[0]} ({called})" if called != "_partial_call" else f"Thread-{_count[0]}"    # (what functools.partial gives has no name)
 struct ExceptHookArgs:
     exc_type: str
     exc_value: Exception

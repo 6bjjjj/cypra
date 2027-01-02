@@ -142,7 +142,7 @@ __asm__(".macro vmovaps a:vararg\n vmovups \\a\n.endm\n.macro vmovapd a:vararg\n
 /* Bytes of a vector. The variable CYPRA_SIMD of the environment (16, 32 or 64) sets a limit, for tests. */
 #ifdef CYX_PICK
 static __attribute__((noinline, cold)) int cyx_pick_width(void) {
-  const char* t = getenv("CYPRA_SIMD");
+  const char* t = cy_getenv("CYPRA_SIMD");
   int most = t && *t ? atoi(t) : 64;
   if (most >= 64 && cy_cpu >= 4 && __builtin_cpu_supports("avx512vnni")) return 64;
   return most >= 32 && cy_cpu >= 3 ? 32 : 16;

@@ -4,8 +4,8 @@
 #     print(getpass.getuser())
 #     word = getpass.getpass("Password: ")
 
-extern def cys_getenv(name: str) -> str?
-extern def cys_read_hidden(prompt: str) -> str
+extern def cys_getenv(name: str) -> str? threadsafe
+extern def cys_read_hidden(prompt: str) -> str threadsafe
 
 class GetPassWarning(UserWarning): pass
 def getuser() -> str:

@@ -16,15 +16,53 @@
 #
 # https works for clients with the TLS of the operating system (see net.connect_tls); servers speak only http. Bodies are bytes (`content`) or text (`text`); for JSON use the module json:
 # http.post(url, json=json.dumps(x)) and json.loads(r.text).
-# The server runs every connection on a thread of its own with a copy of the routes and of what the handlers captured: handlers
-# cannot share mutable data. Send it through a Channel to a thread that owns it. The number of connections is not limited, so put
-# a proxy in front of a server on the internet.
+# The server gives every connection a copy of the routes and of what the handlers captured, and works on several requests at the same time: handlers
+# cannot share mutable data. Send it through a Channel to a thread that owns it. What the server does against attacks stands in docs/LIBRARY.md;
+# it speaks no https, so put a proxy in front of a server on the internet.
 
 import net
 import json as _json
-import datetime as _dt
 
-extern def cys_time_mono() -> float
+extern def cys_time_mono() -> float threadsafe
+extern def cys_sleep(seconds: float) threadsafe
+extern def cys_cpu_count(all: bool) -> int threadsafe
+extern def cys_crowd_new() -> int threadsafe
+extern def cys_crowd_join(q: int) threadsafe
+extern def cys_crowd_data(q: int, first: Channel[_Shared], cores: int) threadsafe
+extern def cys_crowd_leave(q: int) threadsafe
+extern def cys_crowd_put(q: int, hand: int, h: int, g: _Guest?, until: float, more: bool) -> bool threadsafe
+extern def cys_crowd_take(q: int, hand: int, seconds: float) -> _Guest? threadsafe
+extern def cys_crowd_bare(hand: int) -> int threadsafe
+extern def cys_crowd_until(hand: int) -> float threadsafe
+extern def cys_tcp_guest(h: int) -> int threadsafe
+# Slow clients, see `struct Transfer` in runtime/thread.c
+extern def cys_crowd_want(hand: int, n: int) threadsafe
+extern def cys_crowd_chunks(hand: int, buf: list[u8], at: int, most: int) -> int threadsafe
+extern def cys_crowd_rest(hand: int) -> list[u8]? threadsafe
+extern def cys_crowd_how(hand: int) -> int threadsafe
+extern def cys_crowd_send(q: int, hand: int, h: int, head: str, date: bool, body: list[u8]) -> bool threadsafe
+extern def cys_crowd_finish(q: int, hand: int, drain: bool, seconds: float) -> bool threadsafe
+extern def cys_crowd_room(q: int) -> bool threadsafe
+extern def cys_crowd_evict(q: int, n: int) threadsafe
+extern def cys_crowd_watch(q: int) -> bool threadsafe
+extern def cys_crowd_hire(q: int, ok: bool) threadsafe
+extern def cys_crowd_begin(q: int) -> int threadsafe
+extern def cys_crowd_end(q: int, hand: int) threadsafe
+extern def cys_crowd_over(q: int) -> bool threadsafe
+extern def cys_crowd_closed(q: int) -> bool threadsafe
+extern def cys_crowd_tidy(first: Channel[_Shared]) threadsafe
+extern def cys_crowd_need(q: int, most: int) -> int threadsafe
+extern def cys_crowd_close(q: int) threadsafe
+extern def cys_chan_look(ch: Channel[_Shared], hand: int) -> _Shared? threadsafe
+extern def cys_chan_holds(ch: Channel[_Shared], x: _Shared, hand: int) -> bool threadsafe
+# The compiler writes the answer here (effects/unchanged.rs): can any function that runs for a request change data that was there before it? Its parameters name
+# the types of the function values that the library calls. Without the compiler's answer it is No, and the data is compared as ever.
+extern def cys_handlers_only_read(s: _Shared?, parts: _Stream?, answer: Response?, headers: Headers?) -> bool threadsafe
+extern def cys_handlers_lose(s: _Shared?) -> str threadsafe               # the compiler answers both, see effects/unchanged.rs
+extern def cys_note(text: str) threadsafe
+extern def cys_http_date() -> str threadsafe  # the Date header line of this second
+extern def cys_others() -> int threadsafe  # how often other code of the program ran in this thread while the library was waiting
+extern def cys_checks_proofs() -> bool threadsafe  # CY_PROOF_CHECK is set: the data is compared all the same, and a difference is reported
 
 class RequestException(OSError):
     _response: Response? = None
@@ -37,21 +75,36 @@ class HTTPError(RequestException):
 
 # ---------------------------------------------------------------- headers
 
+# The characters that RFC 9110 allows in the names of headers and methods, a bit for each: below 64, and from 64 on. Anything else in a name is understood differently by
+# different servers.
+_NAME_LOW = 0x3ff6cfa00000000
+_NAME_HIGH = 0x57ffffffc7fffffe
+def _is_token(s: str) -> bool:
+    if not s.isascii(): return False
+    for x in s.encode():
+        if x > 127 or (_NAME_LOW >> int(x) if x < 64 else _NAME_HIGH >> int(x) - 64) & 1 == 0: return False
+    return len(s) > 0
+# No control characters: nothing that begins a new line, or that a terminal takes for a command
+def _is_plain(s: str) -> bool:
+    for c in s:
+        if c < " " and c != "\t" or c == "\x7f": return False
+    return True
+# A text of a visitor for the log, always one line
+def _shown(s: str) -> str: return s if _is_plain(s) else repr(s)[1:-1]
+
 # Names are compared without regard to case. A name may occur several times (Set-Cookie).
 class Headers:
     _items: list[(str, str)] = []
     # The first value, or KeyError.
     def __getitem__(self, name: str) -> str:
-        k = name.lower()
         for n, v in self._items:
-            if n.lower() == k: return v
+            if len(n) == len(name) and n.lower() == name.lower(): return v
         raise KeyError(name)
     def get(self, name: str, default: str = "") -> str:
-        k = name.lower()
         for n, v in self._items:
-            if n.lower() == k: return v
+            if len(n) == len(name) and n.lower() == name.lower(): return v
         return default
-    def get_all(self, name: str) -> list[str]: return [v for n, v in self._items if n.lower() == name.lower()]
+    def get_all(self, name: str) -> list[str]: return [v for n, v in self._items if len(n) == len(name) and n.lower() == name.lower()]
     # Replaces all values with that name.
     def update(self, d: dict[str, str]):
         for k, v in d.items(): self[k] = v
@@ -60,11 +113,11 @@ class Headers:
         self.add(name, value)
     def __delitem__(self, name: str):
         k = name.lower()
-        self._items = [x for x in self._items if x[0].lower() != k]
+        if name in self: self._items = [x for x in self._items if x[0].lower() != k]
     def add(self, name: str, value: str):
-        if any(c < " " and c != "\t" for c in name + value) or not name or any(c == " " or c == ":" for c in name): raise ValueError(f"invalid header {name!r}: {value!r}")
+        if not _is_token(name) or not _is_plain(value): raise ValueError(f"invalid header {name!r}: {value!r}")
         self._items.append((name, value))
-    def __contains__(self, name: str) -> bool: return any(n.lower() == name.lower() for n, _ in self._items)
+    def __contains__(self, name: str) -> bool: return any(len(n) == len(name) and n.lower() == name.lower() for n, _ in self._items)
     def __iter__(self) -> Iterator[str]:
         for n, _ in self._items: yield n
     def __len__(self) -> int: return len(self._items)
@@ -105,11 +158,15 @@ def unquote(s: str) -> str:
 def _digit(b: u8) -> int: return int(b) - 48 if 48 <= b <= 57 else int(b | 32) - 87 if 97 <= (b | 32) <= 102 else -1
 # {"a": "1", "b": "x y"} to a=1&b=x+y and back; of repeated names the last one counts.
 def urlencode(d: dict[str, str]) -> str: return "&".join([f"{quote(k, '')}={quote(v, '')}".replace("%20", "+") for k, v in d.items()])
-def parse_query(s: str) -> dict[str, str]:
+def parse_query(s: str, most: int = 0) -> dict[str, str]:     # most: fields, 0 for any number; more raise ValueError
+    if most > 0 and s.count("&") >= most: raise _TooLarge(f"more than {most} fields")
     out: dict[str, str] = {}
-    for part in s.split("&"):
+    plain = "+" not in s and "%" not in s
+    for part in s.split("&") if "&" in s else [s]:
         k, _, v = part.partition("=")
-        if part: out[unquote(k.replace("+", " "))] = unquote(v.replace("+", " "))
+        if not part: continue
+        if plain: out[k] = v
+        else: out[unquote(k.replace("+", " "))] = unquote(v.replace("+", " "))
     return out
 
 struct Url:
@@ -170,10 +227,10 @@ class Response:
     _content: list[u8]
     _rest: _Body? = None            # of a request with stream=True: the body, until somebody reads it
     _open: net.Connection? = None   # and the connection
-    def __init__(self, status: int = 200, content: list[u8] = b"", content_type: str = "", headers: dict[str, str] = {}, reason: str = ""):
+    def __init__(self, status: int = 200, content: list[u8] = b"", content_type: str = "", headers: dict[str, str]? = None, reason: str = ""):
         self.status = status
         self._content = content
-        self.headers = _headers(headers)
+        self.headers = _headers(headers) if headers is not None else Headers()
         if content_type: self.headers["Content-Type"] = content_type
         self.reason = reason if reason else reason_phrase(status)
         self.url = ""
@@ -309,23 +366,79 @@ def reason_phrase(status: int) -> str:
 
 def _read_headers(c: net.Connection) -> Headers:
     h = Headers()
+    _fill_headers(c, h)
+    return h
+def _fill_headers(c: net.Connection, h: Headers):
     size = 0
     while True:
-        raw = c.read_until(b"\n", 65536)
-        size += len(raw)
+        n = c._read_line(65536)
+        size += n
         if size > 65536 or len(h) > 200: raise ValueError("too many headers")
-        if not raw or raw[-1] != 10: raise net.ConnectionClosed("connection closed inside the headers")
-        line = _line(raw)
-        if not line: return h
+        if n == 0 or c._buf[c._pos - 1] != 10: raise net.ConnectionClosed("connection closed inside the headers")
+        if _plain_header(c._buf, c._pos - n, c._pos, h): continue
+        line = _line_read(c, n)
+        if not line: return
         name, colon, value = line.partition(":")
         if not colon: raise ValueError(f"malformed header line {line!r}")
         h.add(name, value.strip(" \t"))
+# The header line in buf[a:b], if it is a valid one of nothing but ASCII, as nearly all are; otherwise False, and nothing is done.
+def _plain_header(buf: list[u8], a: int, b: int, h: Headers) -> bool:
+    if b > a and buf[b - 1] == 10: b -= 1
+    if b > a and buf[b - 1] == 13: b -= 1
+    colon = -1
+    for i in range(a, b):
+        x = buf[i]
+        if x == 58:
+            colon = i
+            break
+        if x > 126 or (_NAME_LOW >> int(x) if x < 64 else _NAME_HIGH >> int(x) - 64) & 1 == 0: return False
+    if colon <= a: return False                         # no colon, or no name
+    for i in range(colon + 1, b):
+        x = buf[i]
+        if x < 32 and x != 9 or x > 126: return False
+    i = colon + 1
+    while i < b and (buf[i] == 32 or buf[i] == 9): i += 1
+    while b > i and (buf[b - 1] == 32 or buf[b - 1] == 9): b -= 1
+    h._items.append((buf[a:colon].decode(), buf[i:b].decode()))
+    return True
 # Bytes to text without the line end; header bytes that are not UTF-8 are read as Latin-1.
-def _line(raw: list[u8]) -> str:
-    n = len(raw)
-    if n > 0 and raw[n - 1] == 10: n -= 1
-    if n > 0 and raw[n - 1] == 13: n -= 1
-    return _text(raw[:n], Headers())
+def _line(raw: list[u8]) -> str: return _line_in(raw, 0, len(raw))
+# The same for the line of n bytes that c._read_line() has just read
+def _line_read(c: net.Connection, n: int) -> str: return _line_in(c._buf, c._pos - n, c._pos)
+def _line_in(buf: list[u8], a: int, b: int) -> str:
+    if b > a and buf[b - 1] == 10: b -= 1
+    if b > a and buf[b - 1] == 13: b -= 1
+    try: return buf[a:b].decode()
+    except ValueError: return "".join([chr(int(x)) for x in buf[a:b]])
+
+# What the headers of a request say about how it goes on: Connection in small letters, the length of the body or -1, is it sent in chunks, does the client wait for
+# "100 Continue"? Whatever two servers could understand differently is an error, or one of them would take for a request what the other one takes for a body.
+def _framing(h: Headers) -> (str, int, bool, bool):
+    link = ""
+    length = -1
+    chunked = False
+    expect = False
+    hosts = 0
+    for name, v in h._items:
+        n = len(name)
+        if n == 4:
+            if name.lower() == "host": hosts += 1
+        elif n == 10:
+            if name.lower() == "connection": link = f"{link},{v.lower()}" if link else v.lower()
+        elif n == 14:
+            if name.lower() == "content-length":
+                if not v.isascii() or not v.isdigit() or len(v) > 18 or length >= 0 and int(v) != length: raise ValueError(f"invalid Content-Length {v!r}")
+                length = int(v)
+        elif n == 17:
+            if name.lower() == "transfer-encoding":
+                if chunked or v.lower() != "chunked": raise ValueError(f"unsupported Transfer-Encoding {v!r}")
+                chunked = True
+        elif n == 6 and name.lower() == "expect": expect = v.lower() == "100-continue"
+    if hosts > 1: raise ValueError("more than one Host header")
+    if chunked and length >= 0: raise ValueError("both Content-Length and Transfer-Encoding")
+    return link, length, chunked, expect
+# Is this word in the list that the header Connection holds?
+def _says(link: str, word: str) -> bool: return link == word or "," in link and word in [x.strip() for x in link.split(",")]
 
 # None when the body goes on until the connection closes.
 def _body_length(h: Headers) -> int?:
@@ -334,24 +447,38 @@ def _body_length(h: Headers) -> int?:
     if any(x != all[0] for x in all) or not all[0].isdigit() or len(all[0]) > 18: raise ValueError(f"invalid Content-Length {all[0]!r}")
     return int(all[0])
 def _chunked(h: Headers) -> bool:
-    te = h.get("Transfer-Encoding").lower().strip()
+    te = h.get("Transfer-Encoding")
+    if not te: return False
+    te = te.lower().strip()
     if te and te != "chunked" and te != "identity": raise ValueError(f"unsupported Transfer-Encoding {te!r}")
     return te == "chunked"
-def _chunk_size(c: net.Connection) -> int:
-    size = _line(c.read_until(b"\n", 4096)).split(";")[0].strip()
+# strict: for a server. A line of the chunks has to end with CR LF and hold no other CR; some servers see an end of line there where others see none.
+def _chunk_line(c: net.Connection, limit: int, strict: bool) -> str:
+    raw = c.read_until(b"\n", limit)
+    n = len(raw)
+    if strict and (n < 2 or raw[n - 2] != 13 or raw[n - 1] != 10 or raw.count(13) > 1): raise ValueError("malformed chunk")
+    return _line(raw)
+def _chunk_size(c: net.Connection, strict: bool = False) -> int:
+    size = _chunk_line(c, 4096, strict).split(";")[0]
+    size = size.rstrip(" \t") if strict else size.strip()
     if not size or len(size) > 15 or any(_digit(b) < 0 for b in size.encode()): raise ValueError(f"malformed chunk size {size!r}")
     return int(size, 16)
-def _skip_trailers(c: net.Connection):
-    while _line(c.read_until(b"\n", 65536)): pass
-def _read_chunks(c: net.Connection, limit: int) -> list[u8]:
+def _skip_trailers(c: net.Connection, strict: bool = False):
+    size = 0
+    while True:
+        line = _chunk_line(c, 65536, strict)
+        if not line: return
+        size += len(line) + 2
+        if size > 65536: raise ValueError("too many headers behind the body")
+def _read_chunks(c: net.Connection, limit: int, strict: bool = False) -> list[u8]:
     out: list[u8] = []
     while True:
-        n = _chunk_size(c)
+        n = _chunk_size(c, strict)
         if n == 0: break
         if len(out) + n > limit: raise _TooLarge("body too large")
         out.extend(c.read_exactly(n))
-        if _line(c.read_until(b"\n", 16)): raise ValueError("malformed chunk")
-    _skip_trailers(c)
+        if _chunk_line(c, 16, strict): raise ValueError("malformed chunk")
+    _skip_trailers(c, strict)
     return out
 
 class _TooLarge(ValueError): pass
@@ -518,10 +645,15 @@ def patch(url: str, data=b"", json: str = "", params: dict[str, str] = {}, heade
 
 # ---------------------------------------------------------------- server
 
-def text(s: str, status: int = 200) -> Response: return Response(status, s.encode(), "text/plain; charset=utf-8")
-def html(s: str, status: int = 200) -> Response: return Response(status, s.encode(), "text/html; charset=utf-8")
+# Response(status, data, kind) for a kind that is known to be a valid header
+def _typed(status: int, data: list[u8], kind: str) -> Response:
+    r = Response(status, data)
+    r.headers._items.append(("Content-Type", kind))
+    return r
+def text(s: str, status: int = 200) -> Response: return _typed(status, s.encode(), "text/plain; charset=utf-8")
+def html(s: str, status: int = 200) -> Response: return _typed(status, s.encode(), "text/html; charset=utf-8")
 # From a JSON text, such as json.dumps(x).
-def json(s: str, status: int = 200) -> Response: return Response(status, s.encode(), "application/json")
+def json(s: str, status: int = 200) -> Response: return _typed(status, s.encode(), "application/json")
 def redirect(url: str, status: int = 302) -> Response: return Response(status, headers={"Location": url})
 
 # An answer that leaves in parts, each part at once (Transfer-Encoding: chunked). `parts` is a generator or another iterable of
@@ -584,8 +716,8 @@ class Request:
     _c: net.Connection? = None
     @property
     def text(self) -> str: return _text(self.body, self.headers)
-    # The fields of a posted form.
-    def form(self) -> dict[str, str]: return parse_query(self.text)
+    # The fields of a posted form, up to 10,000: more are refused with status 413 (each one costs far more memory than it takes to send it).
+    def form(self) -> dict[str, str]: return parse_query(self.text, 10000)
     # Has the client closed the connection? Does not wait: a handler that works for long can ask now and then and give up.
     def is_disconnected(self) -> bool:
         c = self._c
@@ -626,7 +758,7 @@ class Server:
     _routes: list[_Route]
     _on_error: _ErrorHandler?
     def __init__(self, host: str = "127.0.0.1", port: int = 0, max_body: int = 16 << 20, timeout: float = 60):
-        self._listener = net.listen(port, host)
+        self._listener = net.listen(port, host, 65535)             # so many may stand at the door when a crowd comes; most systems allow 4096
         self.host = host
         self.port = self._listener.port
         self.max_body = max_body
@@ -663,97 +795,323 @@ class Server:
     def on_error(self, handler):
         self._on_error = lambda req, status, reason: _answer(handler(req, status, reason))
         return handler
-    # Serves until close() is called, which may happen on another thread.
+    # Serves until close() is called, which may happen on another thread. A few threads serve all the clients, one request after the other: as many as there are
+    # processors, and more when the handlers wait for something. A client who reads the page or has sent only half of a request has none; close() sends him home.
     def serve_forever(self):
-        while True:
-            try: c = self._listener.accept()
-            except OSError:
-                if self._listener.is_open(): continue
-                return
-            try: spawn _serve(c, _Shared(self._routes, self.max_body, self.timeout, self._on_error))
-            except (RuntimeError, MemoryError): c.close()      # the system gives no further thread: this client goes, the server stays
+        cys_note(cys_handlers_lose(None))
+        q = cys_crowd_new()
+        first = Channel[_Shared](1)
+        try:
+            first.send(_Shared(self._routes, self.max_body, self.timeout, self._on_error))
+            cys_crowd_data(q, first, max(cys_cpu_count(False), 1))
+            cys_crowd_join(q)
+            try: crew = spawn _keep_crew(q, first, cys_handlers_only_read(None, None, None, None), cys_checks_proofs())
+            except (RuntimeError, MemoryError) as e:
+                cys_crowd_leave(q)
+                raise e
+            known, same = -1, False                     # the handlers are looked through only when something can have changed them: a new client is not to cost more, the more they hold
+            while True:
+                try: c = self._listener.accept()
+                except OSError:
+                    if not self._listener.is_open(): break
+                    cys_crowd_evict(q, 32)              # no more sockets, for instance: who has been silent for the longest time goes
+                    cys_sleep(0.01)
+                    continue
+                if not cys_crowd_room(q): cys_crowd_evict(q, 8)
+                s = _Shared(self._routes, self.max_body, self.timeout, self._on_error)
+                try:
+                    if s.timeout > 0: c.settimeout(s.timeout)
+                    until = cys_time_mono() + s.timeout if s.timeout > 0 else _NEVER
+                    cys_tcp_guest(c._h)                 # the server holds the socket from now on, and closes it
+                    c._own = None
+                    others = cys_others()
+                    own: Channel[_Shared]? = None
+                    if not same or others != known:
+                        own = _own(first, s, 0)
+                        known, same = others, own is None
+                    if not cys_crowd_put(q, 0, c._h, _Guest(c, own, until), until, False): c.close()
+                except (OSError, MemoryError): c.close()
+            cys_crowd_close(q)
+            crew.join()
+        finally:
+            cys_crowd_close(q)
+            cys_crowd_leave(q)
     def close(self): self._listener.close()
     @property
     def url(self) -> str: return f"http://{self.host if self.host else 'localhost'}:{self.port}"
     def __enter__(self) -> Server: return self
     def __exit__(self): self.close()
 
-def _serve(c: net.Connection, s: _Shared):
+# A client who has nothing to say. What his handlers have changed in their copy, or got from a server that has changed since it began, stays with him: it lies in the
+# channel `own`, where nobody has to look into it. None: it is still the same as at the beginning, which is the usual case and takes no memory.
+class _Guest:
+    c: net.Connection
+    own: Channel[_Shared]?
+    until: float                                        # then his time is up
+_NEVER = 1e300
+
+# What differs from the beginning, for _Guest.own. ValueError: a handler keeps something that cannot be sent to another thread, an open file for instance.
+def _own(first: Channel[_Shared], s: _Shared, hand: int) -> Channel[_Shared]?:
+    if cys_chan_holds(first, s, hand): return None
+    box = Channel[_Shared](1)
+    box.send(s)
+    return box
+
+# Sees to it that somebody waits for the next client. When all are busy and so are the processors, another thread would only be in the way; when handlers wait for
+# something, others can work meanwhile.
+def _keep_crew(q: int, first: Channel[_Shared], reads: bool, check: bool):
+    most = max(cys_cpu_count(False), 1)
+    pause = 0.001
     try:
-        if s.timeout > 0: c.settimeout(s.timeout)
-        while _one_request(c, s): pass
+        while True:
+            start = cys_time_mono()
+            if not cys_crowd_watch(q): return
+            if cys_time_mono() - start > 0.05: pause = 0.001
+            cys_sleep(pause)
+            need = cys_crowd_need(q, most)
+            pause = 0.001 if need > 0 else min(2 * pause, 0.02)
+            for _ in range(need):
+                cys_crowd_hire(q, True)
+                try: spawn _work(q, first, reads, check)
+                except (RuntimeError, MemoryError):
+                    cys_crowd_hire(q, False)
+                    break
+    finally: cys_crowd_leave(q)
+
+# One of the crew
+def _work(q: int, first: Channel[_Shared], reads: bool, check: bool):
+    s: _Shared? = None                                  # as at the beginning; for each client the handlers must find it like that
+    cost = 0.0
+    hand = cys_crowd_begin(q)
+    try:
+        while True:
+            g = cys_crowd_take(q, hand, 2.0)
+            if g is None:
+                h = cys_crowd_bare(hand)                # one of whom there was nothing to keep
+                if h != 0: g = _Guest(net.Connection(h), None, cys_crowd_until(hand))
+            if g is not None:
+                try:
+                    if s is None: s = cys_chan_look(first, hand)
+                    if s is not None: s, cost = _serve(g, s, q, first, hand, cost, reads, check)
+                except MemoryError:                     # he is not to wait for an answer, and nobody else is to find what his handler has left in s
+                    g.c.close()
+                    s = None
+                cys_crowd_tidy(first)
+            elif cys_crowd_over(q): return
+    finally:
+        cys_crowd_end(q, hand)
+        cys_crowd_leave(q)
+
+# Serves a client as long as he has something to say, and lets him wait with the others then. Returns s when it is still as at the beginning, and what it costs
+# to find that out, in seconds.
+def _serve(g: _Guest, s: _Shared, q: int, first: Channel[_Shared], hand: int, cost: float, reads: bool, check: bool) -> (_Shared?, float):
+    c, own = g.c, g.own
+    # reads: no handler changes anything, so what a client has stays as it is: a client of his own keeps his channel, and nothing is compared
+    x = s if own is None else (cys_chan_look(own, 0) ?? s) if reads else own.recv() ?? s
+    late = g.until <= cys_time_mono() or cys_crowd_closed(q)
+    c._known = not late
+    c._hand = hand
+    rest = cys_crowd_rest(hand)
+    if rest is not None:                                # the request that had not come to its end; it is read once more from the beginning
+        c._buf.extend(rest)
+        c._half = False
+        c._known = False
+        c._full = True                                  # the next one may have come together with it
+        c._final = cys_crowd_how(hand)
+    c._doubt = False                                    # the library has changed something of the handlers itself: look through it, proven or not
+    pause = 200 * cost if cost > 0.0001 else 0.0        # handlers with a lot of data: the thread stays with the client for a while before it looks through them
+    if 0 < x.timeout <= pause: pause = -1.0
+    clean = False
+    waits = False
+    try:
+        while not waits:
+            try:
+                c._later = False
+                if not _one_request(c, x, pause, late, q): break
+                late = False
+                c._since = 0.0
+                c._final = 0
+                c._told = False
+                if (pause != 0.0 or c._pos < len(c._buf)) and not c._later: continue
+            except net._Rest:
+                c._rewind()
+                c._since = 0.0
+            except net._Silent:
+                c._rewind()
+                if c._half and c._since == 0.0: c._since = cys_time_mono()
+            now = cys_time_mono()
+            mine = own
+            if not reads or c._doubt:
+                start = now
+                try: mine = _own(first, x, hand)
+                except (ValueError, MemoryError):
+                    pause = -1.0                        # he keeps this thread
+                    continue
+                now = cys_time_mono()
+                cost = min(now - start, 2 * cost + 1e-6)    # one that was slow by accident counts little
+            else: cost = 0.0
+            if check and reads and not c._doubt and own is None and not cys_chan_holds(first, x, hand): eprint("proof broken: a handler has changed data that it was proven to only read")
+            until = now + x.timeout - pause if x.timeout > 0 else _NEVER
+            if c._since != 0.0 and x.timeout > 0: until = min(until, c._since + x.timeout)     # a letter now and then does not buy more time
+            clean = mine is None
+            if mine is None and c._pos == len(c._buf) and not c._full: waits = cys_crowd_put(q, hand, c._h, None, until, False)     # there is nothing to keep
+            else:
+                c._buf = c._buf[c._pos:]                # nothing of what he has sent before goes with him
+                c._pos = 0
+                waits = cys_crowd_put(q, hand, c._h, _Guest(c, mine, until), until, c._full or c._later)     # behind a long answer his next request may lie in _buf
+            if not waits: break                         # the server was closed
     except OSError: pass                                # the client went away
-    finally: c.close()
+    finally:
+        if not waits and not ((c._later or c._drain) and cys_crowd_finish(q, hand, c._drain, x.timeout)):
+            if c._drain:
+                try: _linger(c)
+                except OSError: pass
+            c.close()
+    if reads and not c._doubt or own is not None or clean: return s, cost
+    try: return s if cys_chan_holds(first, s, hand) else None, cost
+    except (ValueError, MemoryError): return None, cost
 
 # A client that is still sending would lose the answer when the connection is closed under it: the system tells it that the
 # connection was reset. So the rest is read and thrown away, for a limited time.
 def _linger(c: net.Connection):
-    end = cys_time_mono() + 30
+    end = cys_time_mono() + 5
     c.shutdown()
-    c.settimeout(3)
-    while cys_time_mono() < end and c.recv(): pass
+    c.settimeout(2)
+    n = 0
+    while cys_time_mono() < end and n < 32 << 20:
+        part = c.recv()
+        if not part: return
+        n += len(part)
 
-# Answers one request; False when the connection is to be closed.
-def _one_request(c: net.Connection, s: _Shared) -> bool:
+# Method, path, query and version of the request line in buf[a:b], if it is a valid one of nothing but ASCII whose target begins with "/" and has no ":" before the query;
+# otherwise four empty texts.
+def _plain_request(buf: list[u8], a: int, b: int) -> (str, str, str, str):
+    if b > a and buf[b - 1] == 10: b -= 1
+    if b > a and buf[b - 1] == 13: b -= 1
+    first, mark, second = -1, -1, -1                    # the space before the target, its "?", the space behind it
+    for i in range(a, b):
+        x = buf[i]
+        if x < 32 or x > 126: return "", "", "", ""
+        if x == 32:
+            if first < 0: first = i
+            elif second < 0: second = i
+            else: return "", "", "", ""
+        elif first >= 0 and mark < 0 and second < 0:
+            if x == 63: mark = i
+            elif x == 58: return "", "", "", ""
+    if first <= a or second < 0 or buf[first + 1] != 47: return "", "", "", ""
+    version = buf[second + 1:b].decode()
+    if version != "HTTP/1.1" and version != "HTTP/1.0": return "", "", "", ""
+    method = buf[a:first].decode()
+    if method != "GET" and method != "POST" and not _is_token(method): return "", "", "", ""
+    end = mark if mark >= 0 else second
+    return method, buf[first + 1:end].decode(), buf[mark + 1:second].decode() if mark >= 0 else "", version
+
+# Method, target and version: three words with one space between them
+def _request_line(line: str) -> (str, str, str):
+    a = line.find(" ")
+    b = line.find(" ", a + 1) if a >= 0 else -1
+    if b < 0 or line.find(" ", b + 1) >= 0: raise ValueError("malformed request line")
+    method, target, version = line[:a], line[a + 1:b], line[b + 1:]
+    if len(version) != 8 or not version.startswith("HTTP/1.") or not "0" <= version[7] <= "9" or not _is_token(method) or not _is_plain(target) or "\t" in target: raise ValueError("malformed request line")
+    return method, target, version
+
+# Answers one request; False when the connection is to be closed. Raises net._Silent when the client says nothing for `pause` seconds before the body begins.
+# late: its time is up, and what is not there by now does not count.
+def _one_request(c: net.Connection, s: _Shared, pause: float, late: bool, q: int) -> bool:
     req = Request("", "", {}, Headers(), [], {}, c)
     keep = False
     whole = False                                       # has all of the request been read?
     old = False                                         # HTTP/1.0 knows no chunks
     r: Response? = None
     try:
-        first = c.read_until(b"\n", 16384)
-        if first == b"\r\n": first = c.read_until(b"\n", 16384)
-        if not first: return False
-        words = _line(first).split(" ")
-        if len(words) != 3 or not words[2].startswith("HTTP/1."): raise ValueError("malformed request line")
-        req.method = words[0]
-        target = words[1]
-        old = words[2] == "HTTP/1.0"
-        if "://" in target.split("?")[0]: target = parse_url(target).target
-        path, _, query = target.partition("?")
+        c._begin(0.0 if late else pause)
+        if c._half and not late: c._rest_of_line()
+        n = c._read_line(16384)
+        if n == 2 and c._buf[c._pos - 2] == 13 and c._buf[c._pos - 1] == 10: n = c._read_line(16384)      # an empty line before a request is passed over
+        if n == 0: return False
+        method, path, query, version = _plain_request(c._buf, c._pos - n, c._pos)
+        if not method:
+            method, target, version = _request_line(_line_read(c, n))
+            if "://" in target.split("?")[0]: target = parse_url(target).target
+            path, _, query = target.partition("?")
+        req.method = method
+        old = version == "HTTP/1.0"
         req.path = unquote(path)
-        req.query = parse_query(query)
-        h = _read_headers(c)
-        req.headers = h
-        link = h.get("Connection").lower()
-        chunked = _chunked(h)
-        n = _body_length(h) ?? 0
-        if chunked and "Content-Length" in h: raise ValueError("both Content-Length and Transfer-Encoding")
+        if "%" in path and "\0" in req.path: raise ValueError("a zero byte in the path")
+        if query: req.query = parse_query(query)
+        h = req.headers
+        _fill_headers(c, h)
+        c._go_on()
+        link, n, chunked, expect = _framing(h)
         if n > s.max_body: raise _TooLarge("body too large")
-        if h.get("Expect").lower() == "100-continue": c.send_text("HTTP/1.1 100 Continue\r\n\r\n")
-        req.body = _read_chunks(c, s.max_body) if chunked else c.read_exactly(n) if n > 0 else []
+        if expect and not c._told:
+            c._told = True
+            c.send_text("HTTP/1.1 100 Continue\r\n\r\n")
+        if chunked or n > len(c._buf) - c._pos:         # is all of it there? Nobody waits here for a client who sends slowly
+            if c._final == 2: raise _TooLarge("body too large")
+            end = 0
+            if chunked: end = cys_crowd_chunks(c._hand, c._buf, c._pos, 2 * s.max_body + 65536)
+            else: cys_crowd_want(c._hand, n - (len(c._buf) - c._pos))
+            if end < 0: raise ValueError("malformed chunk")
+            if end == 0:
+                if late: raise net.TimeoutError("timed out")
+                if c._final != 0: raise net.ConnectionClosed("the client left in the middle of a request")
+                raise net._Rest()
+        if chunked: req.body = _read_chunks(c, s.max_body, True)
+        elif n > 0: req.body = c.read_exactly(n)
         whole = True
-        keep = link != "close" and (not old or link == "keep-alive")
+        keep = (not link or not _says(link, "close")) and (not old or _says(link, "keep-alive") and not chunked)      # HTTP/1.0 knows no chunks: who sends them all the same is not trusted
         r = _dispatch(req, path, s)
     except _TooLarge as e: r = _refuse(req, 413, e.message, s)
     except net.ConnectionClosed as e: raise e
     except net.TimeoutError as e:
         if not req.method: return False                 # nothing but silence
         r = _refuse(req, 408, "the client was silent for too long", s)
+    except net._Silent as e:
+        if not late: raise e
+        if not req.method: return False
+        whole = True                                    # all that he has sent
+        c._go_on()
+        r = _refuse(req, 408, "the client was silent for too long", s)
     except ValueError as e: r = _refuse(req, 400, e.message, s)
     if r is None: return False
+    c._go_on()
     if old and isinstance(r, _Stream): keep = False
-    if not _send_answer(c, r, req, old, keep, s): return False
-    if not whole: _linger(c)
-    return keep
+    if not _send_answer(c, r, req, old, keep, s, q): return False
+    c._drain = not whole
+    return keep and whole
 
-# The status line and the headers, and the body after them, so that small messages travel in one packet
-def _head(r: Response, keep: bool, body: list[u8]) -> list[u8]:
-    if "Date" not in r.headers: r.headers["Date"] = _dt.datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S GMT")
-    if not keep: r.headers["Connection"] = "close"
-    out = (f"HTTP/1.1 {r.status} {r.reason}\r\n" + "".join([f"{k}: {v}\r\n" for k, v in r.headers.items()]) + "\r\n").encode()
-    out.extend(body)
-    return out
+# The status line and the headers; whether the date is still to come, and the empty line. What is only about this one answer does not go into the headers of the Response:
+# the handler may give the same one again. length: of the body, below 0 when there is none. alive: HTTP/1.0 has to be told that the connection stays.
+def _head(r: Response, keep: bool, length: int = -1, chunked: bool = False, alive: bool = False) -> (str, bool):
+    own = ""
+    date = True
+    for k, v in r.headers.items():
+        n = k.lower() if len(k) in (4, 10, 14, 17) else ""
+        if n == "content-length" and length >= 0 or n == "transfer-encoding" and chunked or n == "connection" and not keep: continue
+        if n == "date": date = False
+        elif n == "connection": alive = False
+        own += f"{k}: {v}\r\n"
+    parts = "Transfer-Encoding: chunked\r\n" if chunked else ""
+    link = "Connection: close\r\n" if not keep else "Connection: keep-alive\r\n" if alive else ""
+    reason = r.reason if _is_plain(r.reason) else reason_phrase(r.status)       # a handler may have made it of what a visitor sent
+    if length >= 0: return f"HTTP/1.1 {r.status} {reason}\r\n{own}Content-Length: {length}\r\n{parts}{link}", date
+    return f"HTTP/1.1 {r.status} {reason}\r\n{own}{parts}{link}", date
 
 # False when an answer in parts failed after the first one: the client notices the missing end.
-def _send_answer(c: net.Connection, r: Response, req: Request, old: bool, keep: bool, s: _Shared) -> bool:
+def _send_answer(c: net.Connection, r: Response, req: Request, old: bool, keep: bool, s: _Shared, q: int) -> bool:
     silent = _no_body(r.status, req.method)
     if not isinstance(r, _Stream):
-        if not _no_body(r.status, "GET"): r.headers["Content-Length"] = str(len(r.content))
-        c.send(_head(r, keep, [] if silent else r.content))
+        if r._rest is not None: c._doubt = True         # a body that has not been read: reading it changes the answer, which the handler may give again
+        none = _no_body(r.status, "GET")
+        body: list[u8] = [] if none else r.content      # once: a subclass may make it anew each time, and its length has to be that of what is sent
+        head, date = _head(r, keep, -1 if none else len(body), alive=old and keep)
+        try: c._later = not cys_crowd_send(q, c._hand, c._h, head, date, [] if silent else body)
+        except OSError as e: raise net._convert(e)
         return True
-    if not old and not _no_body(r.status, "GET"): r.headers["Transfer-Encoding"] = "chunked"
-    out = Writer(c, _head(r, keep, []), not old and not silent)
+    head, date = _head(r, keep, chunked=not old and not _no_body(r.status, "GET"))
+    out = Writer(c, (head + (cys_http_date() if date else "") + "\r\n").encode(), not old and not silent)
     try:
         if not silent: r.run(out)
         out._end()
@@ -761,48 +1119,62 @@ def _send_answer(c: net.Connection, r: Response, req: Request, old: bool, keep: 
     except _Gone as e: raise e
     except Exception as e:
         reason = f"{type(e)}: {e}"
-        eprint(f"error in handler for {req.method} {req.path}: {reason}")
+        eprint(f"error in handler for {req.method} {_shown(req.path)}: {_shown(reason)}")
         if not out._head: return False
         # nothing has been sent: the answer can still be another one, but only an ordinary one
         r = _refuse(req, 500, reason, s)
-        return _send_answer(c, text("500 Internal Server Error\n", 500) if isinstance(r, _Stream) else r, req, old, keep, s)
+        return _send_answer(c, text("500 Internal Server Error\n", 500) if isinstance(r, _Stream) else r, req, old, keep, s, q)
 
 # The library's own answers
 def _refuse(req: Request, status: int, reason: str, s: _Shared) -> Response:
     f = s.on_error
     if f is not None:
         try: return f(req, status, reason)
-        except Exception as e: eprint(f"error in the handler for errors, {status} for {req.method} {req.path}: {type(e)}: {e}")
+        except Exception as e: eprint(f"error in the handler for errors, {status} for {req.method} {_shown(req.path)}: {type(e)}: {_shown(str(e))}")
     line = f"{status} {reason_phrase(status)}"
     return text(f"{line}: {reason}\n" if status == 400 else line + "\n", status)
 
 def _dispatch(req: Request, raw_path: str, s: _Shared) -> Response:
-    parts = [unquote(p) for p in raw_path.split("/")[1:]]
-    allowed: list[str] = []
+    parts = raw_path.split("/")[1:]
+    if "%" in raw_path: parts = [unquote(p) for p in parts]
+    allowed: list[str]? = None                          # the methods of routes that fit but for the method
     for route in s.routes:
-        params = _match(route.parts, parts)
-        if params is None: continue
+        if not _fits(route.parts, parts): continue
         if route.method != req.method and not (route.method == "GET" and req.method == "HEAD"):
+            if allowed is None: allowed = []
             if route.method not in allowed: allowed.append(route.method)
+            if route.method == "GET" and "HEAD" not in allowed: allowed.append("HEAD")       # answered by the same route
             continue
-        req.params = params
+        _take_params(route.parts, parts, req.params)
         try: return route.handler(req)
+        except _TooLarge as e: return _refuse(req, 413, e.message, s)
         except Exception as e:
-            eprint(f"error in handler for {req.method} {req.path}: {type(e)}: {e}")
+            eprint(f"error in handler for {req.method} {_shown(req.path)}: {type(e)}: {_shown(str(e))}")
             return _refuse(req, 500, f"{type(e)}: {e}", s)
-    if not allowed: return _refuse(req, 404, "there is nothing here", s)
-    r = _refuse(req, 405, f"{req.method} is not allowed here", s)
-    if "Allow" not in r.headers: r.headers["Allow"] = ", ".join(allowed)
-    return r
+    if allowed is None: return _refuse(req, 404, "there is nothing here", s)
+    return _allowing(_refuse(req, 405, f"{req.method} is not allowed here", s), ", ".join(allowed))
 
-def _match(pattern: list[str], parts: list[str]) -> dict[str, str]?:
-    params: dict[str, str] = {}
+# The answer with the header Allow. r is left as it is: it may be one that a handler gives again and again.
+def _allowing(r: Response, allowed: str) -> Response:
+    if "Allow" in r.headers or r._rest is not None: return r
+    out: Response = _Stream(r.run) if isinstance(r, _Stream) else Response(200, r.content)
+    out.status, out.reason = r.status, r.reason
+    h = Headers()
+    for k, v in r.headers.items(): h.add(k, v)
+    h["Allow"] = allowed
+    out.headers = h
+    return out
+
+def _fits(pattern: list[str], parts: list[str]) -> bool:
+    for i, p in enumerate(pattern):
+        if p.startswith("{") and p.endswith("...}"): return i < len(parts)
+        if i >= len(parts): return False
+        if not (p.startswith("{") and p.endswith("}") and parts[i]) and p != parts[i]: return False
+    return len(parts) == len(pattern)
+# The parameters of a path that fits the pattern
+def _take_params(pattern: list[str], parts: list[str], params: dict[str, str]):
     for i, p in enumerate(pattern):
         if p.startswith("{") and p.endswith("...}"):
-            if i >= len(parts): return None
             params[p[1:-4]] = "/".join(parts[i:])
-            return params
-        if i >= len(parts): return None
+            return
         if p.startswith("{") and p.endswith("}") and parts[i]: params[p[1:-1]] = parts[i]
-        elif p != parts[i]: return None
-    return params if len(parts) == len(pattern) else None

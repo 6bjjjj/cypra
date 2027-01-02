@@ -1,0 +1,14 @@
+exit 0
+True
+True True True
+True True
+par_closures.cyp:14: note: this parallel loop runs in order on one core: 'out' is part of 'back', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_closures.cyp:21: note: this parallel loop runs in order on one core: 'out' is part of 'rows', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_closures.cyp:39: note: this parallel loop runs in order on one core: 'out' is part of 'box', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_closures.cyp:29: note: this parallel loop runs in order on one core: 'out' is part of 'twice', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_closures.cyp:46: note: this parallel loop runs in order on one core: 'out' is part of 'back', which the loop uses, too
+hint: write into a list of its own, and store that after the loop

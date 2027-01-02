@@ -391,7 +391,7 @@ class OrderedDict[K, V]:
     def __iter__(self) -> dict[K, V]: return self._d
     def __reversed__(self) -> list[K]: return self.keys()[::-1]
     def __eq__(self, o) -> bool:
-        if isinstance(o, OrderedDict[K, V]): return self.items() == o.items()
+        if isinstance(o, OrderedDict[K, V]): return list(self.items()) == list(o.items())     # (the order counts, other than for items() itself)
         else: return self.to_dict() == o
     def __or__(self, o) -> OrderedDict[K, V]:
         r = self.copy()

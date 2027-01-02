@@ -5,3 +5,19 @@ data True two deep True grid True box True table True pair True attribute True p
 data True two deep True grid True box True table True pair True attribute True points True
 data True two deep True grid True box True table True pair True attribute True points True
 another list True
+par_behind.cyp:70: note: this parallel loop runs in order on one core: 'row' is the same list as 'DATA', which a function uses that the loop calls
+hint: write into a list of its own, and store that after the loop
+par_behind.cyp:94: note: this parallel loop runs in order on one core: 'row' is the same list as 'DATA', which a function uses that the loop calls
+hint: write into a list of its own, and store that after the loop
+par_behind.cyp:74: note: this parallel loop runs in order on one core: 'row' is part of 'GRID', which a function uses that the loop calls
+hint: write into a list of its own, and store that after the loop
+par_behind.cyp:78: note: this parallel loop runs in order on one core: 'row' is part of 'BOX', which a function uses that the loop calls
+hint: write into a list of its own, and store that after the loop
+par_behind.cyp:82: note: this parallel loop runs in order on one core: 'row' is part of 'TABLE', which a function uses that the loop calls
+hint: write into a list of its own, and store that after the loop
+par_behind.cyp:86: note: this parallel loop runs in order on one core: 'row' is part of 'PAIR', which a function uses that the loop calls
+hint: write into a list of its own, and store that after the loop
+par_behind.cyp:90: note: this parallel loop runs in order on one core: 'row' is the same list as 'Box.shared', which a function uses that the loop calls
+hint: write into a list of its own, and store that after the loop
+par_behind.cyp:98: note: this parallel loop runs in order on one core: 'ps' is the same list as 'PS', which a function uses that the loop calls
+hint: write into a list of its own, and store that after the loop

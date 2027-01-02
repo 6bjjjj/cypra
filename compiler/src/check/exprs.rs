@@ -24,11 +24,11 @@ impl Checker {
 
     fn expr_inner(&mut self, fx: &mut Fx, e: &Expr, want: Option<Ty>) -> Res<TE> {
         let sp = e.span;
-        let want = want.map(|w| self.t.sh(w));
+        let want = want.filter(|w| !self.t.is_guess(*w)).map(|w| self.t.sh(w));
         // For a wanted optional, literals look at the inner type.
-        let inner = want.map(|w| match self.t.k(w) {
-            TyK::Opt(x) => self.t.sh(*x),
-            _ => w,
+        let inner = want.and_then(|w| match self.t.k(w) {
+            TyK::Opt(x) => if self.t.is_guess(*x) { None } else { Some(self.t.sh(*x)) },
+            _ => Some(w),
         });
         if inner == Some(PY) {
             if let Some(r) = self.py_literal(fx, e)? {
@@ -463,6 +463,8 @@ impl Checker {
     }
 
     fn elements(&mut self, fx: &mut Fx, v: Vec<&Expr>, hint: Option<Ty>, sp: Span, what: &'static str) -> Res<(Vec<TE>, Ty)> {
+        // (nobody expects anything here because of a guess)
+        let hint = hint.filter(|t| !self.t.is_guess(*t));
         let mut ty = hint;
         let mut out = vec![];
         for x in v {
@@ -590,6 +592,7 @@ impl Checker {
         let sp = v.sp;
         let l = self.temp(fx, v.ty, sp);
         let t = self.local(fx, l, sp);
+        let v = if self.t.sh(t.ty) == self.t.sh(v.ty) { v } else { self.coerce(fx, v, t.ty, "this value")? }; // (the variable was widened, see widen_source)
         let set = TS { k: SX::Set(t.clone(), v), sp };
         let r = f(self, fx, t)?;
         let ty = r.ty;
@@ -640,7 +643,7 @@ impl Checker {
             }
         }
         match self.join(x.ty, y.ty)? {
-            Some(j) => Ok((self.coerce(fx, x, j, "this branch")?, self.coerce(fx, y, j, "this branch")?)),
+            Some(j) => Ok((self.coerce_use(fx, x, j, "this branch")?, self.coerce_use(fx, y, j, "this branch")?)),
             None => err(sp, format!("{what} must have the same type, not {} and {}", self.t.show(x.ty), self.t.show(y.ty))),
         }
     }
@@ -750,7 +753,8 @@ impl Checker {
     /// The text of an object whose class decides how it is formatted, or of None
     fn formatted(&mut self, fx: &mut Fx, v: TE, spec: TE, sp: Span) -> Res<TE> {
         let TyK::Opt(x) = *self.t.k(v.ty) else {
-            let r = self.send(fx, v, "$format", vec![spec], sp)?;
+            // (only the class of an object can be another one than its type says)
+            let r = if self.object(v.ty).is_some() { self.send(fx, v, "$format", vec![spec], sp)? } else { self.method_call_te(fx, v, "__format__", vec![spec], sp)? };
             return self.coerce(fx, r, STR, "the result of __format__");
         };
         self.with_temp(fx, v, |c, fx, v| {
@@ -1393,7 +1397,10 @@ impl Checker {
                 if let TX::Local(l) = v.k {
                     // `def f(x=None)` called without x: decided at compile time
                     let never_set = !fx.bound.contains(&fx.locals[l as usize].name);
-                    if fx.none_params.contains(&l) && fx.locals[l as usize].writes == 0 && (fx.loops.is_empty() || never_set) {
+                    // (as long as nothing is known about it: another call may pass a value, and then the program is checked again)
+                    let open = matches!(*self.t.k(v.ty), TyK::Opt(t) if self.t.is_var(t));
+                    if open && fx.none_params.contains(&l) && fx.locals[l as usize].writes == 0 && (fx.loops.is_empty() || never_set) {
+                        self.ask(v.ty, early::Question::Filled, sp);
                         return Ok((te(TX::Bool(is), BOOL, sp), Cond::default()));
                     }
                 }
@@ -1417,7 +1424,12 @@ impl Checker {
                     return Ok((r, Cond::default()));
                 };
                 let fact: Facts = self.path(fx, a).map(|p| vec![(p, t)]).unwrap_or_default();
-                let test = te(TX::IsNone(bx(v)), BOOL, sp);
+                // null in a document is None, too: `cfg.get("port") is None`. Only `match` tells the two apart.
+                let test = if self.is_json(t) {
+                    self.json_none(fx, v, sp)?
+                } else {
+                    te(TX::IsNone(bx(v)), BOOL, sp)
+                };
                 Ok(if is {
                     (test, Cond { no: fact, ..Cond::default() })
                 } else {
@@ -1431,10 +1443,7 @@ impl Checker {
                 let mut certain = None; // variables assigned even when the first comparison fails
                 let n = rest.len();
                 if n > 1 && !self.settled(fx, &l) {
-                    let t = self.temp(fx, l.ty, l.sp);
-                    let keep = self.local(fx, t, l.sp);
-                    stmts.push(TS { k: SX::Set(keep.clone(), l), sp });
-                    l = keep;
+                    l = self.keep_whole(fx, l, &mut stmts, sp);
                 }
                 for (i, (op, r)) in rest.iter().enumerate() {
                     if let (CmpOp::In | CmpOp::NotIn, true) = (op, matches!(r.kind, EK::Tuple(_)) || self.is_range_call(fx, r)) {
@@ -1460,10 +1469,7 @@ impl Checker {
                     }
                     if i + 1 < n {
                         // `a < b < c` evaluates b once; keep it in a temporary assigned inside the chain
-                        let t = self.temp(fx, r.ty, r.sp);
-                        let keep = self.local(fx, t, r.sp);
-                        stmts.push(TS { k: SX::Set(keep.clone(), r.clone()), sp });
-                        r = keep;
+                        r = self.keep_whole(fx, r, &mut stmts, sp);
                     }
                     let c = self.compare(fx, *op, l, r.clone(), sp)?;
                     let c = if n > 1 && self.t.sh(c.ty) != BOOL { self.truthy(fx, c)? } else { c };
@@ -1489,6 +1495,7 @@ impl Checker {
                 let mut acc: Option<TE> = None;
                 let mut fact = vec![];
                 let single = tys.len() == 1;
+                let containers = tys.iter().all(|x| matches!(&x.kind, EK::Name(n) if matches!(n.as_str(), "list" | "dict" | "set" | "tuple")));
                 let v0 = v.clone();
                 let r = self.with_temp(fx, v, |c, fx, t| {
                     for x in tys {
@@ -1517,13 +1524,25 @@ impl Checker {
                         // bare container names test the kind of a (statically known) type
                         if let EK::Name(n) = &x.kind {
                             if matches!(n.as_str(), "list" | "dict" | "set" | "tuple") {
-                                let k = c.t.k(t.ty).clone();
+                                // (a value that may be None: is there one?)
+                                let (opt, core) = match *c.t.k(t.ty) {
+                                    TyK::Opt(u) => (true, u),
+                                    _ => (false, t.ty),
+                                };
+                                let k = c.t.k(core).clone();
                                 let hit = matches!((n.as_str(), &k), ("list", TyK::List(_)) | ("dict", TyK::Dict(..)) | ("set", TyK::Set(_)) | ("tuple", TyK::Tuple(_)))
-                                    || (n == "tuple" && (c.is_vartuple(t.ty).is_some() || c.is_named(t.ty)));
-                                let one = te(TX::Bool(hit), BOOL, sp);
-                                acc = Some(match acc.take() {
-                                    Some(TE { k: TX::Bool(false), .. }) | None => one,
-                                    Some(a) => a,
+                                    || (n == "tuple" && (c.is_vartuple(core).is_some() || c.is_named(core)));
+                                if !hit { c.ask(t.ty, early::Question::Container(n.clone()), sp); }
+                                let one = if hit && opt { te(TX::Not(bx(te(TX::IsNone(bx(t.clone())), BOOL, sp))), BOOL, sp) } else { te(TX::Bool(hit), BOOL, sp) };
+                                if hit && opt && containers {
+                                    if let Some(p) = c.path(fx, &args[0].value) {
+                                        fact.push((p, core));
+                                    }
+                                }
+                                acc = Some(match (acc.take(), &one.k) {
+                                    (None | Some(TE { k: TX::Bool(false), .. }), _) => one,
+                                    (Some(a @ TE { k: TX::Bool(true), .. }), _) | (Some(a), TX::Bool(false)) => a,
+                                    (Some(a), _) => te(TX::Or(bx(a), bx(one)), BOOL, sp),
                                 });
                                 continue;
                             }
@@ -1541,6 +1560,7 @@ impl Checker {
                                 let ci = c.class_inst(u)?;
                                 up = c.class_insts[ci].parent;
                             }
+                            if !hit { c.ask(t.ty, early::Question::Class, sp); }
                             // could the value be an object of a subclass that is generic?
                             let below = !hit && c.adt(core).is_some_and(|(d, _)| c.class_def(k).bases.iter().any(|b| c.lookup_dotted(c.classes[k as usize].module, type_name(b)).is_some_and(|s| matches!(s, Sym::Class(x) if x == d))));
                             if !below {
@@ -1647,8 +1667,12 @@ impl Checker {
             return Ok(te(TX::Bool(false), BOOL, sp));
         }
         // static answer for templates
-        let (a, b) = (self.t.settle(v.ty), self.t.resolve(ty));
-        Ok(te(TX::Bool(a == b || a == BOOL && b == INT && !self.modules[module].is_std), BOOL, sp))
+        let (a, b, in_program) = (self.t.settle(v.ty), self.t.resolve(ty), !self.modules[module].is_std);
+        let yes = a == b || a == BOOL && b == INT && in_program;
+        if !yes {
+            self.ask(v.ty, early::Question::Is(ty, in_program), sp);
+        }
+        Ok(te(TX::Bool(yes), BOOL, sp))
     }
 
     fn is_range_call(&self, fx: &Fx, e: &Expr) -> bool {
@@ -1858,7 +1882,7 @@ impl Checker {
         }
         // `opt or default` yields the plain type
         if let (false, TyK::Opt(t)) = (and, self.t.k(l.ty).clone()) {
-            if let Ok(r) = self.convert(Some(fx), r.clone(), t)? {
+            if let Ok(r) = self.convert_use(fx, r.clone(), t)? {
                 let v = self.with_temp(fx, l, |c, fx, v| {
                     let test = c.truthy(fx, v.clone())?;
                     Ok(te(TX::Cond(bx(test), bx(te(TX::Unwrap(bx(v), false), t, sp)), bx(r)), t, sp))
@@ -1879,8 +1903,8 @@ impl Checker {
             let sides = self.adt(t).is_none();
             let v = self.with_temp(fx, l, |c, fx, v| {
                 let test = c.truthy(fx, v.clone())?;
-                let r = c.coerce(fx, r, ty, "this value")?;
-                let l = match c.convert(Some(fx), v, ty)? {
+                let r = c.coerce_use(fx, r, ty, "this value")?;
+                let l = match c.convert_use(fx, v, ty)? {
                     Ok(l) => l,
                     Err(_) => {
                         c.lossy |= sides;
@@ -2234,7 +2258,11 @@ impl Checker {
             (Add, TyK::Str, TyK::Str) => return Ok(te(TX::Bin(op, bx(l), bx(r)), STR, sp)),
             (Add, TyK::List(_), TyK::List(_)) => {
                 let ty = l.ty;
-                if self.t.unify(l.ty, r.ty) {
+                let (a, b) = (self.before_store(r.ty, l.ty), self.before_store(l.ty, r.ty));
+                let fits = self.t.unify(l.ty, r.ty);
+                self.after_store(a, fits);
+                self.after_store(b, fits);
+                if fits {
                     return Ok(te(TX::Bin(op, bx(l), bx(r)), ty, sp));
                 }
             }
@@ -2302,6 +2330,162 @@ impl Checker {
         })
     }
 
+    /// Is `t` the type json.Value, or that or None?
+    fn json_or_none(&self, t: Ty) -> bool {
+        self.is_json(match *self.t.k(t) { TyK::Opt(x) => x, _ => t })
+    }
+    /// Is this value of a document None? null is, and one that is missing.
+    fn json_none(&mut self, fx: &mut Fx, v: TE, sp: Span) -> Res<TE> {
+        let TyK::Opt(t) = *self.t.k(v.ty) else { return self.method_call_te(fx, v, "is_null", vec![], sp) };
+        self.with_temp(fx, v, |c, fx, v| {
+            let none = te(TX::IsNone(bx(v.clone())), BOOL, sp);
+            let null = c.method_call_te(fx, te(TX::Unwrap(bx(v), false), t, sp), "is_null", vec![], sp)?;
+            Ok(te(TX::Or(bx(none), bx(null)), BOOL, sp))
+        })
+    }
+    /// A number, a bool or a text that may be None
+    fn plain_or_none(&self, t: Ty) -> bool {
+        matches!(*self.t.k(t), TyK::Opt(x) if self.plain_value(x))
+    }
+    /// Such a value as one of a document, with null for None
+    fn plain_json(&mut self, fx: &mut Fx, v: TE, json: Ty, sp: Span) -> Res<TE> {
+        let json = match *self.t.k(json) { TyK::Opt(x) => x, _ => json };
+        let TyK::Opt(t) = *self.t.k(v.ty) else { return Ok(v) };
+        self.with_temp(fx, v, |c, fx, v| {
+            let none = te(TX::IsNone(bx(v.clone())), BOOL, sp);
+            let null = c.coerce(fx, te(TX::None, v.ty, sp), json, "null")?;
+            let x = c.coerce(fx, te(TX::Unwrap(bx(v), false), t, sp), json, "this value")?;
+            Ok(te(TX::Cond(bx(none), bx(null), bx(x)), json, sp))
+        })
+    }
+    /// Can two values of these types be equal? (Two that may be None can.)
+    pub fn may_equal(&mut self, a: Ty, b: Ty) -> Res<bool> {
+        let inner = |c: &Self, t: Ty| match *c.t.k(t) { TyK::Opt(x) => x, _ => t };
+        let (x, y) = (inner(self, a), inner(self, b));
+        let (p, q) = (self.is_json(x), self.is_json(y));
+        let (none_a, none_b) = (p || x != a || matches!(self.t.k(a), TyK::Unit), q || y != b || matches!(self.t.k(b), TyK::Unit));
+        let number = |c: &Self, t: Ty| c.t.is_num(t) || matches!(c.t.k(t), TyK::Bool);
+        Ok(none_a && none_b || p && self.in_documents(y) || q && self.in_documents(x) || number(self, x) && number(self, y) || self.widest(x, y)?.is_some())
+    }
+    /// Numbers, texts, and lists and dicts of them
+    fn in_documents(&self, t: Ty) -> bool {
+        self.plain_value(t) || self.is_json(t) || match *self.t.k(t) {
+            TyK::List(x) | TyK::Opt(x) => self.in_documents(x),
+            TyK::Dict(k, x) => self.t.sh(k) == STR && self.in_documents(x),
+            _ => false,
+        }
+    }
+    /// Values of two types, of which one or both may be None: both are None, or both are there and equal
+    fn equal_or_none(&mut self, fx: &mut Fx, l: TE, r: TE, sp: Span) -> Res<TE> {
+        self.with_temp(fx, l, |c, fx, l| {
+            c.with_temp(fx, r, |c, fx, r| {
+                let mut none = vec![];
+                for v in [&l, &r] {
+                    none.push(if c.json_or_none(v.ty) { c.json_none(fx, v.clone(), sp)? } else { te(if matches!(c.t.k(v.ty), TyK::Opt(_)) { TX::IsNone(bx(v.clone())) } else { TX::Bool(false) }, BOOL, sp) });
+                }
+                let there = |c: &Self, v: TE| match *c.t.k(v.ty) { TyK::Opt(t) => te(TX::Unwrap(bx(v), false), t, sp), _ => v };
+                let (x, y) = (there(c, l), there(c, r));
+                let no = te(TX::Bool(false), BOOL, sp);
+                let same = if c.may_equal(x.ty, y.ty)? { c.compare(fx, CmpOp::Eq, x, y, sp)? } else { no.clone() };
+                let (b, a) = (none.pop().unwrap(), none.pop().unwrap());
+                let here = te(TX::Cond(bx(b.clone()), bx(no), bx(same)), BOOL, sp);
+                Ok(te(TX::Cond(bx(a), bx(b), bx(here)), BOOL, sp))
+            })
+        })
+    }
+    /// Is that the way to compare them? When one may be None, and what is there are numbers of two kinds, or a plain value and one of a document.
+    fn maybe_of_two_kinds(&self, fx: &Fx, a: Ty, b: Ty) -> bool {
+        let inner = |t: Ty| match *self.t.k(t) { TyK::Opt(x) => x, _ => t };
+        let (x, y) = (inner(a), inner(b));
+        let plain = |t: Ty| self.plain_value(t) && !self.t.is_int_lit(t) || matches!(self.t.k(t), TyK::Int(_));
+        let (p, q) = (self.is_json(x), self.is_json(y));
+        if p != q {
+            return if p { y != b && plain(y) } else { x != a && plain(x) };
+        }
+        // values of two kinds, such as a list and a number: equal only when both are None
+        if !p && (x != a || y != b) && (fx.uneven > 0 || self.from_python(fx.module)) {
+            let (k, m) = (self.plain_kind(x), self.plain_kind(y));
+            if k != 0 && m != 0 && k != m {
+                return true;
+            }
+        }
+        // (True or None, and 1)
+        let truth = |s: Ty, t: Ty| matches!(self.t.k(s), TyK::Bool) && self.t.is_int_lit(t);
+        if p || x == a && y == b || !(plain(x) || truth(y, x)) || !(plain(y) || truth(x, y)) || self.t.show(x) == self.t.show(y) {
+            return false;
+        }
+        let number = |t: Ty| self.t.is_num(t) || matches!(self.t.k(t), TyK::Bool);
+        number(x) && number(y)
+    }
+    /// The same value with null instead of None
+    fn json_plain(&mut self, fx: &mut Fx, v: TE, sp: Span) -> Res<TE> {
+        let TyK::Opt(t) = *self.t.k(v.ty) else { return Ok(v) };
+        self.with_temp(fx, v, |c, fx, v| {
+            let none = te(TX::IsNone(bx(v.clone())), BOOL, sp);
+            let opt = v.ty;
+            let null = c.coerce(fx, te(TX::None, opt, sp), t, "null")?;
+            Ok(te(TX::Cond(bx(none), bx(null), bx(te(TX::Unwrap(bx(v), false), t, sp))), t, sp))
+        })
+    }
+    /// What `d.keys()` and `d.items()` give, which Python compares as sets. In Cypra they are lists where the dict is a class of the library: false for keys, true for items.
+    fn view(&self, v: &TE) -> Option<bool> {
+        match &v.k {
+            TX::Op("dict.keys", _) => Some(false),
+            TX::Op("dict.items", _) => Some(true),
+            TX::Call(j, a) if a.len() == 1 && matches!(self.t.k(v.ty), TyK::List(_)) => {
+                let i = &self.insts[*j as usize];
+                let (c, _) = i.self_ty.and_then(|t| self.adt(t))?;
+                let has = |n: &str| self.class_def(c).methods.iter().any(|m| m.name == n);
+                let of_std = self.modules[self.classes[c as usize].module].is_std && has("__getitem__");
+                match &i.def.name[..] {
+                    "keys" if of_std => Some(false),
+                    "items" if of_std && has("keys") => Some(true), // (items() of the headers of a message is a list with the same name several times)
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    /// A value that the next part of a chain needs again. Of a view the dict is kept, so that it stays one.
+    fn keep_whole(&mut self, fx: &mut Fx, mut v: TE, stmts: &mut Vec<TS>, sp: Span) -> TE {
+        let view = self.view(&v).is_some();
+        let inner = match &mut v.k {
+            TX::Op(_, a) | TX::Call(_, a) if view => &mut a[0],
+            _ => &mut v,
+        };
+        let (ty, at) = (inner.ty, inner.sp);
+        let t = self.temp(fx, ty, at);
+        let kept = self.local(fx, t, at);
+        let whole = std::mem::replace(inner, kept.clone());
+        stmts.push(TS { k: SX::Set(kept, whole), sp });
+        v
+    }
+    /// `a.keys() <= b.keys()`, `a.items() == b.items()`: the order does not matter
+    fn compare_views(&mut self, fx: &mut Fx, op: CmpOp, l: TE, r: TE, items: bool, sp: Span) -> Res<TE> {
+        use CmpOp::*;
+        if let (TX::Op("dict.items", x), TX::Op("dict.items", y), Eq | Ne) = (&l.k, &r.k, op) {
+            return self.compare(fx, op, x[0].clone(), y[0].clone(), sp);
+        }
+        let (mut pre, names) = (vec![], fx.names.clone());
+        // (a view shows what the dict holds when it is compared: also what the right side has just put into it)
+        let (l, r) = (self.keep_whole(fx, l, &mut pre, sp), self.keep_whole(fx, r, &mut pre, sp));
+        let a = self.bind(fx, l, &mut pre)?;
+        let b = self.bind(fx, r, &mut pre)?;
+        let e = if items {
+            let (a, b) = if matches!(op, Gt | Ge) { (b, a) } else { (a, b) };
+            let all = match op { Lt | Gt => "_n < len(_d)", Le | Ge => "True", _ => "_n == len(_d)" };
+            let src = format!("_d = {{_k: _v for _k, _v in b}}\n_r = True\n_n = 0\nfor _k, _v in a:\n    _n += 1\n    if _k not in _d or not (_d[_k] == _v):\n        _r = False\n        break\n_r and {all}");
+            let e = self.template(fx, &src, &[("a", a), ("b", b)], None, sp)?;
+            if op == Ne { te(TX::Not(bx(e)), BOOL, sp) } else { e }
+        } else {
+            let a = self.template(fx, "{_x for _x in it}", &[("it", a)], None, sp)?;
+            let b = self.template(fx, "{_x for _x in it}", &[("it", b)], None, sp)?;
+            self.compare(fx, op, a, b, sp)?
+        };
+        fx.leave_names(names);
+        Ok(self.wrap_pre(pre, e))
+    }
+
     pub fn compare(&mut self, fx: &mut Fx, op: CmpOp, l: TE, r: TE, sp: Span) -> Res<TE> {
         use CmpOp::*;
         let (l, r) = self.adapt(l, r);
@@ -2310,12 +2494,65 @@ impl Checker {
         if self.is_py(r.ty) || (self.is_py(l.ty) && !matches!(op, In | NotIn)) {
             return self.py_compare(fx, op, l, r, sp);
         }
+        // null of a document is None, like a value that is missing: `None == v`, `v in (None, "")`, `a.get("x") == b.get("x")`
+        if matches!(op, Eq | Ne | Is | IsNot) {
+            let none = [&l, &r].map(|v| matches!(v.k, TX::None));
+            if none[0] != none[1] && self.json_or_none(if none[0] { r.ty } else { l.ty }) {
+                let e = self.json_none(fx, if none[0] { r } else { l }, sp)?;
+                return Ok(if matches!(op, Eq | Is) { e } else { not(e) });
+            }
+            if none == [false; 2] {
+                // a variable that holds None and nothing else so far: what comes into it later may be a value of a document
+                let inner = |c: &Self, t: Ty| match *c.t.k(t) { TyK::Opt(x) => x, _ => t };
+                for (v, other) in [(&l, &r), (&r, &l)] {
+                    if self.json_or_none(v.ty) && matches!(*self.t.k(other.ty), TyK::Opt(x) if self.t.is_var(x)) {
+                        let (json, x) = (inner(self, v.ty), inner(self, other.ty));
+                        self.t.unify(x, json);
+                    }
+                }
+                // a function that gives nothing back
+                let unit = [&l, &r].map(|v| matches!(self.t.k(v.ty), TyK::Unit));
+                if unit[1] && self.json_or_none(l.ty) || unit[0] && self.json_or_none(r.ty) {
+                    let (mut pre, names) = (vec![], fx.names.clone());
+                    let (a, b) = (self.bind(fx, l, &mut pre)?, self.bind(fx, r, &mut pre)?);
+                    let e = self.template(fx, "v is None", &[("v", if unit[1] { a } else { b })], None, sp)?;
+                    fx.leave_names(names);
+                    let e = self.wrap_pre(pre, e);
+                    return Ok(if op == Is { e } else { not(e) });
+                }
+            }
+            // (== asks is_null itself, see eq_fn)
+            if none == [false; 2] && matches!(op, Is | IsNot) && self.json_or_none(l.ty) && self.json_or_none(r.ty) && !(self.is_json(l.ty) && self.is_json(r.ty)) {
+                let (l, r) = (self.json_plain(fx, l, sp)?, self.json_plain(fx, r, sp)?);
+                return self.compare(fx, op, l, r, sp);
+            }
+            if none == [false; 2] && matches!(op, Eq | Ne) && self.maybe_of_two_kinds(fx, l.ty, r.ty) {
+                let e = self.equal_or_none(fx, l, r, sp)?;
+                return Ok(if op == Eq { e } else { not(e) });
+            }
+        }
+        // d.keys() == {"a", "b"}
+        if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) {
+            let mut with_set = false;
+            for (x, y) in [(&l, &r), (&r, &l)] {
+                if let (Some(items), TyK::List(a), TyK::Set(b)) = (self.view(x), self.t.k(x.ty).clone(), self.t.k(y.ty).clone()) {
+                    with_set |= if items { self.t.can_unify(a, b) } else { self.join(a, b)?.is_some() };
+                }
+            }
+            if with_set {
+                return self.compare_views(fx, op, l, r, false, sp);
+            }
+        }
         if !matches!(op, In | NotIn) {
             if let Some(r) = self.unlike(fx, op, &l, &r, sp)? {
                 return Ok(r);
             }
         }
         match op {
+            // type(a) is type(b): a type is known by its name here, and two equal names may lie at two places
+            Is | IsNot if [&l, &r].into_iter().any(|v| matches!(v.k, TX::Op("typename", _)) || self.adt(v.ty).is_some_and(|(k, _)| k == self.prelude_class("_TypeOf"))) => {
+                return self.compare(fx, if op == Is { Eq } else { Ne }, l, r, sp);
+            }
             Is | IsNot => {
                 let ok = matches!(self.t.k(l.ty), TyK::Bool | TyK::Opt(_) | TyK::Adt(..) | TyK::List(_) | TyK::Dict(..) | TyK::Set(_) | TyK::Str);
                 if !ok {
@@ -2330,6 +2567,11 @@ impl Checker {
                 return Ok(if op == In { e } else { not(e) });
             }
             _ => {}
+        }
+        if let (Some(a), Some(b)) = (self.view(&l), self.view(&r)) {
+            if a == b {
+                return self.compare_views(fx, op, l, r, a, sp);
+            }
         }
         // a named tuple and a plain one
         if self.is_named(l.ty) && matches!(self.t.k(r.ty), TyK::Tuple(_)) {
@@ -2347,7 +2589,7 @@ impl Checker {
             }
             let (x, y) = (x.clone(), self.as_tuple(fx, y.clone())?);
             let ty = x.ty;
-            return self.with_temp(fx, x, |c, fx, x| c.with_temp(fx, y, |c, fx, y| match c.convert(Some(fx), y, ty)? {
+            return self.with_temp(fx, x, |c, fx, x| c.with_temp(fx, y, |c, fx, y| match c.convert_use(fx, y, ty)? {
                 Ok(y) => if left { c.compare(fx, op, x, y, sp) } else { c.compare(fx, op, y, x, sp) },
                 Err(_) if matches!(op, Eq | Ne) => Ok(te(TX::Bool(op == Ne), BOOL, sp)),
                 Err(y) => Err(c.mismatch(&y, ty, "this comparison")),
@@ -2422,7 +2664,7 @@ impl Checker {
     fn unify_pair(&mut self, fx: &Fx, l: TE, r: TE, op: CmpOp, sp: Span) -> Res<(TE, TE)> {
         let (a, b) = (l.ty, r.ty);
         match self.join(a, b)? {
-            Some(j) => Ok((self.coerce(fx, l, j, "this comparison")?, self.coerce(fx, r, j, "this comparison")?)),
+            Some(j) => Ok((self.coerce_use(fx, l, j, "this comparison")?, self.coerce_use(fx, r, j, "this comparison")?)),
             None => {
                 let e = Error::new(sp, format!("cannot compare {} {} {}", self.t.show(a), op.symbol(), self.t.show(b)));
                 Err(match (self.t.k(a), self.t.k(b)) {
@@ -2528,6 +2770,46 @@ impl Checker {
     }
     fn contains(&mut self, fx: &mut Fx, l: TE, r: TE, sp: Span) -> Res<TE> {
         let kind = self.t.k(r.ty).clone();
+        // `None in row`: each element may be None or not, whatever else it is
+        if matches!(l.k, TX::None) {
+            match &kind {
+                TyK::Tuple(items) => {
+                    let items = items.clone();
+                    return self.with_temp(fx, r, |c, fx, r| {
+                        let mut any = te(TX::Bool(false), BOOL, sp);
+                        for (i, ty) in items.iter().enumerate() {
+                            let x = te(TX::TupleGet(bx(r.clone()), i as u32), *ty, sp);
+                            let e = if c.json_or_none(*ty) { c.json_none(fx, x, sp)? } else if matches!(c.t.k(*ty), TyK::Opt(_)) { te(TX::IsNone(bx(x)), BOOL, sp) } else { continue };
+                            any = if matches!(any.k, TX::Bool(_)) { e } else { te(TX::Or(bx(any), bx(e)), BOOL, sp) };
+                        }
+                        Ok(any)
+                    });
+                }
+                TyK::List(t) | TyK::Iter(t) if self.json_or_none(*t) => {
+                    let (mut pre, names) = (vec![], fx.names.clone());
+                    let it = self.bind(fx, r, &mut pre)?;
+                    let v = self.template(fx, "_r = False\nfor _y in it:\n    if _y is None:\n        _r = True\n        break\n_r", &[("it", it)], None, sp)?;
+                    fx.leave_names(names);
+                    return Ok(self.wrap_pre(pre, v));
+                }
+                TyK::List(t) | TyK::Set(t) | TyK::Dict(t, _) if self.from_python(fx.module) && (self.t.is_int_lit(*t) || !matches!(self.t.k(*t), TyK::Opt(_) | TyK::Var(_) | TyK::Py)) && !self.is_json(*t) => {
+                    let pre = if matches!(r.k, TX::Local(_) | TX::Global { .. }) { vec![] } else { vec![TS { k: SX::Expr(r), sp }] };
+                    return Ok(self.wrap_pre(pre, te(TX::Bool(false), BOOL, sp)));
+                }
+                _ => {}
+            }
+        }
+        // a value of a document that may be missing, in a list of them: None is null there
+        if matches!(kind, TyK::List(t) if self.is_json(t)) && self.json_or_none(l.ty) && !self.is_json(l.ty) {
+            let l = self.json_plain(fx, l, sp)?;
+            return self.contains(fx, l, r, sp);
+        }
+        if let (TyK::List(t), true) = (&kind, self.plain_or_none(l.ty)) {
+            if self.is_json(*t) {
+                let l = self.plain_json(fx, l, *t, sp)?;
+                return self.contains(fx, l, r, sp);
+            }
+        }
         let in_bytes = matches!(kind, TyK::List(t) if self.t.sh(t) == U8);
         if in_bytes && self.t.is_int_lit(l.ty) && !matches!(l.k, TX::Int(0..=255)) {
             self.t.settle(l.ty);
@@ -2582,11 +2864,14 @@ impl Checker {
                     c.with_temp(fx, r, |c, fx, r| {
                         let mut acc: Option<TE> = None;
                         for (i, ty) in items.iter().enumerate() {
-                            if c.join(l.ty, *ty)?.is_none() {
-                                continue; // values of unrelated types are never equal
+                            if !c.may_equal(l.ty, *ty)? {
+                                continue;
                             }
                             let x = te(TX::TupleGet(bx(r.clone()), i as u32), *ty, sp);
-                            let e = c.equals_element(fx, l.clone(), x, sp)?;
+                            fx.uneven += 1;
+                            let e = c.equals_element(fx, l.clone(), x, sp);
+                            fx.uneven -= 1;
+                            let e = e?;
                             acc = Some(match acc {
                                 Some(a) => te(TX::Or(bx(a), bx(e)), BOOL, sp),
                                 None => e,
@@ -2604,7 +2889,7 @@ impl Checker {
                 return Err(if matches!(kind, TyK::Opt(_)) { e.hint("the container may be None: check it first") } else { e });
             }
         };
-        let l = self.coerce(fx, l, elem, "the value searched for")?;
+        let l = self.coerce_use(fx, l, elem, "the value searched for")?;
         self.need(need, elem, sp);
         Ok(te(TX::Op(name, vec![l, r]), BOOL, sp))
     }
@@ -2756,7 +3041,7 @@ impl Checker {
         if let (Some(ty), EK::Name(_)) = (fx.init_of, &b.kind) {
             if self.path(fx, b).as_deref() == Some("L0") {
                 let ci = self.class_inst(ty)?;
-                let place = self.class_insts[ci].fields.iter().position(|f| f.name == n);
+                let place = self.class_insts[ci].fields.iter().rposition(|f| f.name == n);
                 let c = self.class_insts[ci].def;
                 // an attribute of the class is seen until the object has its own, and a property of a subclass hides the field
                 let hidden = place.is_some_and(|i| {
@@ -2857,7 +3142,8 @@ impl Checker {
             });
         }
         if n == "_fields" && def.named {
-            let all = def.fields.iter().map(|f| mk_expr(EK::Str(f.name.clone()), sp)).collect();
+            let of_class = self.class_vars();
+            let all = def.fields.iter().filter(|f| !of_class.contains(&(c, f.name.clone()))).map(|f| mk_expr(EK::Str(f.name.clone()), sp)).collect();
             return self.expr(fx, &mk_expr(EK::Tuple(all), sp), None);
         }
         if let Some(i) = def.variants.iter().position(|v| v.name == n) {
@@ -2956,7 +3242,11 @@ impl Checker {
         match self.t.k(v.ty).clone() {
             TyK::Adt(c, _) => {
                 let ci = self.class_inst(v.ty)?;
-                let place = self.class_insts[ci].fields.iter().position(|f| f.name == n);
+                let place = self.class_insts[ci].fields.iter().rposition(|f| f.name == n);
+                // `except Exception as e: e.message`, where a class below has a `message` of its own
+                if n == "message" && self.from_python(fx.module) && place.is_some_and(|i| self.modules[self.class_insts[ci].fields[i].module].is_std) && !self.exact(fx) && self.below(c).iter().any(|k| self.own_message(*k)) {
+                    return self.send(fx, v, "$get message", vec![], sp);
+                }
                 if place.is_some() || self.class_vars().iter().any(|x| x.1 == n) {
                     // a property hides the field or attribute of a class above it
                     if self.property_first(v.ty, n)?.is_some() {
@@ -3057,11 +3347,17 @@ impl Checker {
                 self.call_def(fx, &d, self.prelude, None, super::calls::te_args(vec![v]), None, sp)
             }
             TyK::Var(_) if self.t.is_var(v.ty) => Err(self.no_infer(v.ty, v.sp, "this value")),
-            TyK::Item(i) if matches!(n, "__name__" | "__qualname__") => Ok(te(TX::Str(self.function_text(i, n).unwrap()), STR, sp)),
-            TyK::Item(i) if n == "__doc__" => Ok(match self.function_text(i, n) {
-                Some(s) => te(TX::Str(s), STR, sp),
-                None => te(TX::None, self.t.opt(STR), sp),
-            }),
+            TyK::Item(i) if matches!(n, "__name__" | "__qualname__") => {
+                let name = te(TX::Str(self.function_text(i, n).unwrap()), STR, sp);
+                Ok(self.wrap_pre(self.for_its_effect(&v), name))
+            }
+            TyK::Item(i) if n == "__doc__" => {
+                let text = match self.function_text(i, n) {
+                    Some(s) => te(TX::Str(s), STR, sp),
+                    None => te(TX::None, self.t.opt(STR), sp),
+                };
+                Ok(self.wrap_pre(self.for_its_effect(&v), text))
+            }
             TyK::Item(i) if self.items[i as usize].callee.as_ref().is_some_and(|c| c.starts_with('$')) => {
                 let c = self.items[i as usize].def.name.clone();
                 Err(Error::new(sp, format!("this is the class {c}, not one of its objects")).hint(format!("create one with {c}(...)")))
@@ -3159,7 +3455,7 @@ impl Checker {
             }
             TyK::Dict(k, t) => {
                 let i = self.value(fx, i, Some(k))?;
-                let i = self.coerce(fx, i, k, "a key of this dict")?;
+                let i = self.coerce_use(fx, i, k, "a key of this dict")?;
                 Ok(te(TX::Index(bx(v), bx(i)), t, sp))
             }
             TyK::Tuple(items) => {
@@ -3679,7 +3975,7 @@ fn json_expr(e: &Expr) -> Expr {
         EK::Paren(x) => json_expr(x),
         EK::List(v) if !v.is_empty() && !v.iter().any(|x| matches!(x.kind, EK::Star(_))) => call("_list", mk_expr(EK::List(v.iter().map(json_expr).collect()), e.span)),
         EK::Dict(v) if !v.is_empty() && !v.iter().any(|x| matches!(x.0.kind, EK::Star(_))) => {
-            let items = v.iter().map(|(k, x)| (if literal_kind(k) == 1 { k.clone() } else { call("_key", k.clone()) }, json_expr(x))).collect();
+            let items = v.iter().map(|(k, x)| (if literal_kind(k) == 1 { k.clone() } else { call("_kept_key", k.clone()) }, json_expr(x))).collect();
             call("_dict", mk_expr(EK::Dict(items), e.span))
         }
         EK::List(_) => call("_list", mk_expr(EK::List(vec![]), e.span)),

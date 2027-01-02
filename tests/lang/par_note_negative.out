@@ -1,0 +1,6 @@
+exit 0
+[0, 1, 2, 3, 4, 5]
+[0, 1, 2, -3, -2, -1]
+[0, 1, 2, 3, 4, -1]
+par_note_negative.cyp:3: note: this parallel loop runs in order on one core: it goes from a negative number beyond 0, so two rounds may write the same element
+hint: begin at 0, or make two loops of it

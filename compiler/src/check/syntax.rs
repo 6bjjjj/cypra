@@ -912,3 +912,15 @@ pub fn rewrite_stmts(b: &mut [Stmt], sub: &HashMap<String, Expr>, ren: &mut dyn 
         }
     }
 }
+
+/// `super().__init__(...)` or `Base.__init__(self, ...)`
+pub fn calls_init(s: &Stmt) -> bool {
+    fn ex(e: &Expr) -> bool {
+        let mut r = matches!(&e.kind, EK::Call(f, _) if matches!(&f.kind, EK::Attr(_, n) if n.starts_with("__init__")));
+        each_expr(e, &mut |x| r |= ex(x));
+        r
+    }
+    let hit = std::cell::Cell::new(false);
+    each_part(s, &mut |e| if ex(e) { hit.set(true) }, &mut |b| if b.iter().any(calls_init) { hit.set(true) });
+    hit.get()
+}

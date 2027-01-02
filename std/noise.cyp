@@ -22,8 +22,8 @@
 # differs in the last digits. Coordinates must be below 2 ** 31, and above a million an f32 has hardly any digits left for the place inside a unit.
 
 import random
-extern "noise.h" def cyn_line(kind: int, table: list[u8], x: list[f32], xi: int, dx: int, y: list[f32], yi: int, dy: int, z: list[f32], zi: int, dz: int, n: int, octaves: int, persistence: f32, lacunarity: f32, base: f32, rx: int, ry: int, rz: int, out: list[f32], at: int)
-extern "noise.h" def cyn_plain() -> list[u8]
+extern "noise.h" def cyn_line(kind: int, table: list[u8], x: list[f32], xi: int, dx: int, y: list[f32], yi: int, dy: int, z: list[f32], zi: int, dz: int, n: int, octaves: int, persistence: f32, lacunarity: f32, base: f32, rx: int, ry: int, rz: int, out: list[f32], at: int) threadsafe changes out
+extern "noise.h" def cyn_plain() -> list[u8] threadsafe
 extern "math.h" def __builtin_sin(x: float) -> float
 extern "math.h" def __builtin_cos(x: float) -> float
 

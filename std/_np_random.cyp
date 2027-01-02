@@ -8,6 +8,7 @@
 from _np_core import *
 from _np_kernel import *
 from _np_linalg import svd
+from math import lgamma as _lgamma
 
 extern "math.h" def __builtin_exp(x: float) -> float
 extern "math.h" def __builtin_log(x: float) -> float
@@ -18,8 +19,7 @@ extern "math.h" def __builtin_pow(x: float, y: float) -> float
 extern "math.h" def __builtin_sqrt(x: float) -> float
 extern "math.h" def __builtin_floor(x: float) -> float
 extern "math.h" def __builtin_fabs(x: float) -> float
-extern "math.h" def __builtin_lgamma(x: float) -> float
-extern def cys_random_u64() -> int
+extern def cys_random_u64() -> int threadsafe
 
 # Right edges of the 256 layers of the ziggurats; the first number is the width of the layer with the tail.
 NORMAL_X = [
@@ -591,7 +591,7 @@ def _poisson(g, lam: float) -> int:
         k = int(__builtin_floor((2.0 * a / us + b) * u + lam + 0.43))
         if us >= 0.07 and v <= vr: return k
         if k < 0 or (us < 0.013 and v > us): continue
-        if __builtin_log(v) + __builtin_log(inverse) - __builtin_log(a / (us * us) + b) <= -lam + k * log_lam - __builtin_lgamma(float(k + 1)): return k
+        if __builtin_log(v) + __builtin_log(inverse) - __builtin_log(a / (us * us) + b) <= -lam + k * log_lam - _lgamma(float(k + 1)): return k
 # Kachitvichyanukul and Schmeiser: a triangle, two parallelograms and two exponential tails above the distribution, p <= 0.5
 def _btpe(g, n: int, r: float) -> int:
     q = 1.0 - r

@@ -5,7 +5,7 @@
 
 import base64 as _base64, hmac as _hmac, os as _os
 
-extern def cys_random_u64() -> int
+extern def cys_random_u64() -> int threadsafe
 
 DEFAULT_ENTROPY = 32
 

@@ -51,7 +51,7 @@ CY_ONE CygCard cygc;
 enum { CYGC_BLOCK = 256 };     /* threads of a block that share inner loops, see GROUP in compiler/src/gpu/ptx.rs */
 
 static CY_COLD const char* cygc_limit(const char* name) { /* what follows the word in CYPRA_GPU_LIMITS, or NULL */
-  const char* e = getenv("CYPRA_GPU_LIMITS");
+  const char* e = cy_getenv("CYPRA_GPU_LIMITS");
   const size_t n = strlen(name);
   while (e && *e) {
     if (!strncmp(e, name, n) && (!e[n] || e[n] == ',' || e[n] == '=')) return e + n + (e[n] == '=');
@@ -84,13 +84,13 @@ static CY_COLD void cygc_limits(void) {
 CYG_FN u64 cyg_hash(u64 h, const char* s) { for (; *s; s++) h = (h ^ (u8)*s) * 0x100000001b3ull; return h; }
 /* The file that belongs to a text, a card and its driver */
 static bool cyg_cache_file(char* out, size_t n, const char* text, const char* ending) {
-  const char* d = getenv("CYPRA_CACHE");
+  const char* d = cy_getenv("CYPRA_CACHE");
   char dir[700];
   if (d && *d) snprintf(dir, sizeof dir, "%s/gpu", d);
 #ifdef _WIN32
-  else if ((d = getenv("LOCALAPPDATA")) && *d) snprintf(dir, sizeof dir, "%s/cypra/gpu", d);
+  else if ((d = cy_getenv("LOCALAPPDATA")) && *d) snprintf(dir, sizeof dir, "%s/cypra/gpu", d);
 #else
-  else if ((d = getenv("HOME")) && *d) snprintf(dir, sizeof dir, "%s/.cache/cypra/gpu", d);
+  else if ((d = cy_getenv("HOME")) && *d) snprintf(dir, sizeof dir, "%s/.cache/cypra/gpu", d);
 #endif
   else return false;
   u64 h = cyg_hash(0xcbf29ce484222325ull, text), k = cyg_hash(0x9E3779B97F4A7C15ull, text);
@@ -272,7 +272,7 @@ static CY_COLD void cygc_measure(void) {
 static CY_COLD void cygc_learn(void) {
   char file[800], text[400];
   snprintf(text, sizeof text, "measured 2, %lld threads, %d%d", (long long)CYGC_THREADS, cygc.map, cyold.version);
-  const bool cache = !getenv("CYPRA_GPU_NO_CACHE") && cyg_cache_file(file, sizeof file, text, "card");
+  const bool cache = !cy_getenv("CYPRA_GPU_NO_CACHE") && cyg_cache_file(file, sizeof file, text, "card");
   FILE* f = cache ? fopen(file, "rb") : NULL;
   if (f) {
     const size_t n = fread(text, 1, sizeof text - 1, f);

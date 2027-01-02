@@ -1,2 +1,10 @@
 exit 0
 26910000.0 ok
+par_alias2.cyp:10: note: this parallel loop runs in order on one core: 'row' is part of 'h', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_alias2.cyp:16: note: this parallel loop runs in order on one core: 'row' is part of 'grid', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_alias2.cyp:28: note: this parallel loop runs in order on one core: 'row' is part of 'd', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_alias2.cyp:22: note: this parallel loop runs in order on one core: 'row' is part of 'p', which the loop uses, too
+hint: write into a list of its own, and store that after the loop

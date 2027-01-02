@@ -5,7 +5,7 @@
 #
 # Cypra gives an error the same number on every system where Python does; those of network errors are the numbers of the system.
 
-extern def cys_platform() -> str
+extern def cys_platform() -> str threadsafe
 _WIN = cys_platform() == "windows"
 EPERM = 1
 ENOENT = 2

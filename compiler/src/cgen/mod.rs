@@ -73,7 +73,7 @@ mod wide;
 
 /// Generic traversal of the typed tree.
 pub mod walk {
-    pub use super::stmts::{deep, each_expr, walk, walk_expr};
+    pub use super::stmts::{deep, deep_expr, each_expr, walk, walk_expr};
 }
 
 use crate::ast::ClassKind;
@@ -84,7 +84,7 @@ use crate::types::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use switches::off;
-pub use units::{declared, Units};
+pub use units::{declared, mentions, Units};
 pub use wide::Wide;
 
 use crate::driver::Header;
@@ -276,6 +276,8 @@ pub struct Gen<'a> {
     pub envs: HashSet<u32>,
     pub canon: HashMap<InstId, InstId>,
     pub canon_key: HashMap<String, InstId>,
+    /// Instances that share their C function only with others that knew as little about their types, see stay_apart()
+    pub apart: HashSet<InstId>,
     pub queue: Vec<InstId>,
     pub queued: HashSet<InstId>,
     pub virts_done: HashMap<u32, String>,
@@ -391,7 +393,7 @@ pub fn generate(c: &mut Checker, opt: Options) -> Output {
     let mut g = Gen {
         c, opt, fwd: String::new(), defs: String::new(), protos: String::new(), data: String::new(), funcs: String::new(), helpers: String::new(),
         n: 0, pars: 0, locs: vec![], loc_map: HashMap::new(), strs: HashMap::new(), rows: vec![], tids: HashMap::new(), raises: HashMap::new(), defined: HashSet::new(),
-        boxes: HashSet::new(), envs: HashSet::new(), canon: HashMap::new(), canon_key: HashMap::new(), queue: vec![], queued: HashSet::new(),
+        boxes: HashSet::new(), envs: HashSet::new(), canon: HashMap::new(), canon_key: HashMap::new(), apart: HashSet::new(), queue: vec![], queued: HashSet::new(),
         virts_done: HashMap::new(), virt_queue: vec![], helper_done: HashSet::new(), below_done: HashSet::new(), py_names: HashMap::new(), lists: BTreeMap::new(), dicts: BTreeMap::new(), sets: BTreeMap::new(),
         sortkeys: BTreeMap::new(), externs: HashSet::new(), headers: vec![], header_of: HashMap::new(), links: vec![], singles: HashSet::new(), f: Fun::default(), storing: std::ptr::null(), filling: None, marks: HashMap::new(), func_table: vec![],
         tasks: HashMap::new(), behind: HashMap::new(), sites: Default::default(), quiet: HashSet::new(), why: Default::default(), by_ref: HashSet::new(), arrays: HashSet::new(), soft: vec![], fills: vec![], tiny: vec![], list_views: vec![], moved: HashSet::new(), regions: Default::default(), sweeps: Default::default(), fresh: Default::default(), lone: HashMap::new(), changed: HashMap::new(), cards: String::new(), calm: false, sure: HashSet::new(), direct: HashSet::new(), own_changes: vec![], all_changes: Default::default(), owners: None, patience: ranges::patience(), calls: Default::default(), origin: HashMap::new(), lean: HashSet::new(),
@@ -399,6 +401,7 @@ pub fn generate(c: &mut Checker, opt: Options) -> Output {
         other_code: false,
         cores: HashMap::new(), carried: HashSet::new(), handed: HashSet::new(), explained: vec![],
     };
+    g.stay_apart();
     g.other_code = g.c.externs.iter().any(|x| matches!(x.def.name.as_str(), "cys_fiber_switch" | "cys_signal_function"));
     if !off("tuples") {
         g.split_pairs();
@@ -1096,6 +1099,28 @@ impl Gen<'_> {
 
     // ---------------------------------------------------------------- functions
 
+    /// An instance that asked for the type of values which do not exist (check/early.rs) has another body than one for values that do. Neither it nor
+    /// one that calls it may be the function that others use, except for those that knew the same.
+    fn stay_apart(&mut self) {
+        let mut todo: Vec<InstId> = (0..self.c.insts.len() as u32).filter(|i| self.c.insts[*i as usize].blind).collect();
+        if todo.is_empty() {
+            return;
+        }
+        let mut callers: HashMap<InstId, Vec<InstId>> = HashMap::new();
+        for i in 0..self.c.insts.len() {
+            stmts::deep(&self.c.insts[i].body.stmts, &mut |e| match &e.k {
+                TX::Call(f, _) | TX::CallItem(f, ..) | TX::New(Some(f), ..) | TX::ItemFn(_, f) => callers.entry(*f).or_default().push(i as InstId),
+                TX::CallVirt(v, _) => self.c.virts[*v as usize].impls.iter().for_each(|x| callers.entry(x.1).or_default().push(i as InstId)),
+                _ => {}
+            }, &mut |_| {});
+        }
+        while let Some(i) = todo.pop() {
+            if self.apart.insert(i) {
+                todo.extend(callers.get(&i).into_iter().flatten());
+            }
+        }
+    }
+
     /// Instances whose types became equal after inference share one C function.
     pub fn canon(&mut self, i: InstId) -> InstId {
         if let Some(c) = self.canon.get(&i) {
@@ -1109,6 +1134,7 @@ impl Gen<'_> {
         let ps: Vec<u32> = x.params.iter().map(|p| self.c.t.sh(*p).0).collect();
         let me = x.self_ty.map(|s| self.c.t.sh(s).0);
         let key = format!("{:?}|{me:?}|{:?}|{ps:?}|{tp:?}|{:?}|{}", std::rc::Rc::as_ptr(&x.def), x.item, x.known, if x.name.starts_with('<') { i } else { 0 });
+        let key = if self.apart.contains(&i) || x.blind { format!("{key}|{}", x.seen_as) } else { key };
         let c = *self.canon_key.entry(key).or_insert(i);
         self.canon.insert(i, c);
         c

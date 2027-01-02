@@ -734,6 +734,8 @@ impl Gen<'_> {
             self.behind.insert(i, x);
         }
     }
+    /// Global variables that these statements mention themselves
+    pub(super) fn globals_here(&self, b: &[TS]) -> HashSet<u32> { self.names_in(b).globals.into_iter().collect() }
     fn names_in(&self, b: &[TS]) -> Behind {
         let x = std::cell::RefCell::new(Behind::default());
         deep(b, &mut |e| match &e.k {

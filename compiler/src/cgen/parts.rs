@@ -10,6 +10,8 @@ use crate::check::constants::{each_block, each_stmt};
 /// Nodes of the largest expression that is copied, and of all copies of it in one function
 const SMALL: usize = 32;
 const ALL: usize = 160;
+/// A larger function than SMALL is copied, too, when the program calls it from no more places than that. (A copy of a function that check/special.rs has made counts as well.)
+const FEW: usize = 3;
 
 impl Gen<'_> {
     /// After inline_small(), which fills the tables of fields that may be missing. Not with --cores: a loop hands the text that a call returns to the thread
@@ -18,9 +20,23 @@ impl Gen<'_> {
         if self.opt.trace || self.opt.cores || std::env::var("CYPRA_LISTS").is_ok_and(|v| v == "off") {
             return;
         }
-        let makers: HashMap<InstId, (Body, usize)> = (0..self.c.insts.len() as InstId).filter_map(|i| Some((i, self.text_maker(i)?))).collect();
+        let mut all: HashMap<InstId, usize> = HashMap::new();
+        self.c.insts.iter().for_each(|x| stmts::deep(&x.body.stmts, &mut |e| if let TX::Call(c, _) = &e.k { *all.entry(*c).or_default() += 1 }, &mut |_| {}));
+        let few = |i: InstId| all.get(&i).is_some_and(|n| *n <= FEW);
+        let makers: HashMap<InstId, (Body, usize)> = (0..self.c.insts.len() as InstId).filter_map(|i| Some((i, self.text_maker(i, if few(i) { ALL } else { SMALL })?))).collect();
         if makers.is_empty() {
             return;
+        }
+        // errors name the function in the program text
+        let mut names: Vec<InstId> = makers.keys().copied().collect();
+        names.sort();
+        for i in names {
+            stmts::deep(&makers[&i].0.stmts, &mut |e| {
+                let v = self.origin.entry(e.sp).or_default();
+                if !v.contains(&i) {
+                    v.push(i);
+                }
+            }, &mut |_| {});
         }
         for i in 0..self.c.insts.len() {
             if self.c.insts[i].is_gen {
@@ -61,13 +77,14 @@ impl Gen<'_> {
         }
     }
 
-    /// Only `return` and a text that is put together from the parameters. Nothing in it can raise an exception, call something or change something.
-    fn text_maker(&self, i: InstId) -> Option<(Body, usize)> {
+    /// Statements that set own variables, and then `return` with a text that is put together. Its pieces are worked out in the same order in the text of the caller, and when
+    /// one raises an exception, that text is not finished either.
+    fn text_maker(&self, i: InstId, most: usize) -> Option<(Body, usize)> {
         let x = &self.c.insts[i as usize];
         if x.is_gen || x.item.is_some() || x.raises || self.self_by_ptr(i) || x.def.has_decorator("noinline") || x.body.locals.iter().any(|l| l.store != Store::Plain || l.flag) {
             return None;
         }
-        let [TS { k: SX::Return(Some(r)), .. }] = &x.body.stmts[..] else { return None };
+        let [sets @ .., TS { k: SX::Return(Some(r)), .. }] = &x.body.stmts[..] else { return None };
         // other lists, dicts and tuples have a place of their own that depends on the statement which sets the variable
         let simple = |t: Ty| matches!(self.k(t), TyK::Str | TyK::Int(_) | TyK::Bool | TyK::F64) || self.c.class_map.contains_key(&self.c.t.sh(t));
         if !x.body.params.iter().all(|p| simple(x.body.locals[*p as usize].ty)) {
@@ -76,24 +93,43 @@ impl Gen<'_> {
         if self.c.t.sh(r.ty) != STR || self.c.t.sh(x.ret) != STR || !matches!(r.k, TX::FStr(_) | TX::Bin(BinOp::Add, ..)) {
             return None;
         }
-        let (mut nodes, mut ok) = (0, true);
-        stmts::each_expr(r, &mut |e| {
-            nodes += 1;
-            ok &= match &e.k {
-                TX::Str(_) | TX::Int(_) | TX::Bool(_) => true,
-                TX::Local(l) => x.body.params.contains(l),
-                TX::Field(b, k, _) => self.is_struct(b.ty) || !self.late_somewhere(b.ty, *k) && self.field_owner(b.ty, *k).is_some(),
-                TX::Bin(BinOp::Add, ..) => self.c.t.sh(e.ty) == STR,
-                TX::FStr(p) => p.iter().all(|x| match x {
-                    FP::Lit(_) => true,
-                    FP::Val(v, _, spec) => spec.is_none() && matches!(self.k(v.ty), TyK::Str | TyK::Int(_) | TyK::Bool | TyK::F64),
-                }),
-                TX::Op("str" | "repr", v) => matches!(self.k(v[0].ty), TyK::Str | TyK::Int(_) | TyK::Bool | TyK::F64),
-                TX::Op("str.replace" | "str.upper" | "str.lower" | "str.strip" | "str.lstrip" | "str.rstrip", _) => true,
-                _ => false,
-            };
-        });
-        (ok && nodes <= SMALL).then(|| (x.body.clone(), nodes))
+        let (mut nodes, mut known) = (0, x.body.params.iter().copied().collect::<HashSet<LocalId>>());
+        let plain = |t: Ty| matches!(self.k(t), TyK::Str | TyK::Int(_) | TyK::Bool | TyK::F64);
+        let mut fine = |e: &TE, known: &HashSet<LocalId>| {
+            let mut ok = true;
+            stmts::each_expr(e, &mut |e| {
+                nodes += 1;
+                ok &= match &e.k {
+                    TX::Str(_) | TX::Int(_) | TX::Bool(_) | TX::Float(_) => true,
+                    TX::Local(l) => known.contains(l),
+                    TX::Field(b, k, _) => self.is_struct(b.ty) || !self.late_somewhere(b.ty, *k) && self.field_owner(b.ty, *k).is_some(),
+                    TX::Bin(BinOp::Add, ..) if self.c.t.sh(e.ty) == STR => true,
+                    TX::Bin(_, a, b) | TX::Cmp(_, a, b) => plain(a.ty) && plain(b.ty) && plain(e.ty),
+                    TX::Neg(_) | TX::Num(_) | TX::Truthy(_) | TX::Not(_) | TX::And(..) | TX::Or(..) | TX::Cond(..) | TX::Cast(_, false) => plain(e.ty),
+                    TX::FStr(p) => p.iter().all(|x| match x {
+                        FP::Lit(_) => true,
+                        // a specification that is known: `{x:02}`
+                        FP::Val(v, _, spec) => plain(v.ty) && spec.as_ref().is_none_or(|s| matches!(&s.k, TX::Str(_)) || matches!(&s.k, TX::FStr(l) if l.iter().all(|x| matches!(x, FP::Lit(_))))),
+                    }),
+                    TX::Op("str" | "repr", v) => plain(v[0].ty),
+                    TX::Op("len", v) => matches!(self.k(v[0].ty), TyK::Str | TyK::List(_)),
+                    TX::Op("abs" | "min2" | "max2", v) => v.iter().all(|x| plain(x.ty)),
+                    TX::Op("str.replace" | "str.upper" | "str.lower" | "str.strip" | "str.lstrip" | "str.rstrip", _) => true,
+                    TX::Call(c, a) => *c != i && plain(e.ty) && a.iter().all(|x| simple(x.ty)),
+                    TX::CallExtern(_, a) => plain(e.ty) && a.iter().all(|x| plain(x.ty)),
+                    _ => false,
+                };
+            });
+            ok
+        };
+        for s in sets {
+            let SX::Set(TE { k: TX::Local(l), .. }, v) = &s.k else { return None };
+            if !plain(v.ty) || self.c.t.sh(v.ty) != self.c.t.sh(x.body.locals[*l as usize].ty) || !fine(v, &known) {
+                return None;
+            }
+            known.insert(*l);
+        }
+        (fine(r, &known) && nodes <= most).then(|| (x.body.clone(), nodes))
     }
 
     /// A text behind statements that only set variables, as they are made here
@@ -115,8 +151,18 @@ fn unfold(f: &Body, args: Vec<TE>, ty: Ty, first: usize, more: &mut Vec<Local>) 
         b.push(TS { sp: a.sp, k: SX::Set(te(TX::Local(l), a.ty, a.sp), a) });
     }
     let mut s = f.stmts.clone();
+    for x in &s {
+        if let SX::Set(TE { k: TX::Local(l), .. }, _) = &x.k {
+            names.entry(*l).or_insert_with(|| {
+                let x = &f.locals[*l as usize];
+                more.push(Local { name: format!("{PREFIX}{}", x.name), ..x.clone() });
+                (first + more.len() - 1) as LocalId
+            });
+        }
+    }
     each_block(&mut s, &mut |e| if let TX::Local(l) = &mut e.k { *l = names[l] });
     let Some(TS { k: SX::Return(Some(r)), .. }) = s.pop() else { unreachable!("text_maker() has seen it") };
+    b.extend(s);
     let sp = r.sp;
     te(TX::Block(b, Box::new(r)), ty, sp)
 }

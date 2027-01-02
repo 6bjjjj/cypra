@@ -32,7 +32,9 @@ struct Mark {
     depth: u32,
     checking: usize,
     retyped: Vec<((String, u32), Ty)>,
-    bound: Vec<Option<Ty>>,
+    bound: Vec<(Option<Ty>, bool)>,
+    hits: usize,
+    asked: usize,
     news: HashMap<widen::Spot, widen::Kept>,
 }
 
@@ -177,7 +179,7 @@ impl Checker {
         self.below(c).iter().any(|k| deciding(m).iter().any(|n| self.defines(*k, n).is_some()))
     }
     /// The class of an object behind a reference: a variable of this type may hold an object of a subclass
-    fn object(&self, t: Ty) -> Option<u32> {
+    pub fn object(&self, t: Ty) -> Option<u32> {
         self.adt(t).map(|x| x.0).filter(|c| matches!(self.class_def(*c).kind, ClassKind::Class | ClassKind::Trait))
     }
     /// Does class `c` do without method `m` while a class below it has one?
@@ -474,14 +476,16 @@ impl Checker {
     pub fn attempt<T>(&mut self, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<Result<T, Error>> {
         let m = Mark {
             insts: self.insts.len() as InstId, virts: self.virts.len(), needs: self.needs.len(), deferred: self.deferred.len(), late: self.late_checks.len(), spawned: self.spawned.len(), par: self.par_calls.len(),
-            counter: self.counter, depth: self.depth, checking: self.checking.len(), retyped: self.retyped.clone(), bound: self.t.vars.iter().map(|x| x.bound).collect(), news: self.news.clone(),
+            counter: self.counter, depth: self.depth, checking: self.checking.len(), retyped: self.retyped.clone(), bound: self.t.vars.iter().map(|x| (x.bound, x.soft)).collect(), hits: self.hits.len(), asked: self.asked.len(), news: self.news.clone(),
         };
         let e = match f(self) {
             Ok(x) => return Ok(Ok(x)),
             Err(e) if e.msg == "restart" || e.infer => return Err(e),
             Err(e) => e,
         };
-        self.t.vars.iter_mut().zip(m.bound).for_each(|(x, b)| x.bound = b);
+        self.t.vars.iter_mut().zip(m.bound).for_each(|(x, b)| (x.bound, x.soft) = b);
+        self.hits.truncate(m.hits);
+        self.asked.truncate(m.asked);
         self.needs.truncate(m.needs);
         self.deferred.truncate(m.deferred);
         self.late_checks.truncate(m.late);
@@ -496,6 +500,7 @@ impl Checker {
     /// calls: it gets them when it is met again.
     pub fn forget(&mut self, insts: InstId, virts: usize) {
         self.inst_map.retain(|_, i| *i < insts);
+        self.insts[insts as usize..].iter_mut().for_each(|x| x.asked.clear());
         self.dunders.retain(|_, i| *i < insts);
         self.virts.truncate(virts);
         self.virt_map.retain(|_, v| (*v as usize) < virts);

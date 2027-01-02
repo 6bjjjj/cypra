@@ -182,7 +182,7 @@ object dict False
   float: TypeError: expected a float, but this JSON value is an object: {1 keys}
   f-string: {'k': 1}
   format: TypeError: unsupported format string passed to dict.__format__
-  [0]: TypeError: expected an array, but this JSON value is an object: {1 keys}
+  [0]: KeyError: 0
   in: False
   +: TypeError: unsupported operand type(s) for +: 'dict' and 'dict'
   + 1: TypeError: unsupported operand type(s) for +: 'dict' and 'int'

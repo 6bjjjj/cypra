@@ -98,6 +98,17 @@ pub fn walk_expr(e: &TE, f: &mut dyn FnMut(&TE), fs: &mut dyn FnMut(&[TS])) {
     }
 }
 
+/// An expression and every one in it, at any depth.
+pub fn deep_expr(e: &TE, f: &mut dyn FnMut(&TE)) {
+    f(e);
+    match &e.k {
+        TX::Block(b, r) => {
+            deep(b, f, &mut |_| {});
+            deep_expr(r, f);
+        }
+        _ => walk_expr(e, &mut |x| deep_expr(x, f), &mut |_| {}),
+    }
+}
 /// Every statement and expression, at any depth.
 pub fn deep(b: &[TS], fe: &mut dyn FnMut(&TE), fs: &mut dyn FnMut(&TS)) {
     fn ex(e: &TE, fe: &mut dyn FnMut(&TE), fs: &mut dyn FnMut(&TS)) {
@@ -1611,22 +1622,21 @@ impl Gen<'_> {
         }
         // The list may also be part of an object that the loop reads: row = grid[0], and the loop reads grid. Then the iterations run in
         // order on this thread, with the result of an ordinary loop.
-        let mut shared: Vec<String> = vec![];
+        // Each test with the names of the list and of what it may be a part of
+        let mut shared: Vec<(String, String, String)> = vec![]; // the last one begins with "part of " or "the same list as "
         for w in &written {
             let target = self.c.t.sh(self.f.locals[*w as usize].ty);
             if !matches!(self.k(target), TyK::List(_)) {
                 continue;
             }
             let x = self.var(*w);
-            let mut roots: Vec<(String, Ty)> = captures.iter().filter(|r| !written.contains(r)).map(|r| (self.var(*r), self.f.locals[*r as usize].ty)).collect();
-            // global variables, also those that only a function reads which the loop calls
-            roots.extend(self.globals_behind(body).into_iter().map(|g| (format!("g{g}"), self.c.globals[g as usize].ty)));
-            if self.f.env.is_some() {
-                roots.push((if self.f.gen { "g->env".into() } else { "env_".to_string() }, UNIT)); // any captured variable
+            // the results of `parallel [...]`: the compiler has made this list for them, and nobody else has it
+            if self.f.locals[*w as usize].name.strip_prefix("$out").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) {
+                continue;
             }
-            roots.sort();
-            roots.dedup();
-            for (v, t) in roots {
+            let list = format!("'{}'", self.f.locals[*w as usize].name);
+            let roots = self.loop_sees(captures, &written, body);
+            for (v, t, name) in roots {
                 if t != UNIT && !self.may_hold(t, target) {
                     continue;
                 }
@@ -1644,16 +1654,75 @@ impl Gen<'_> {
                     // a value with references inside, such as a tuple or a struct: every word that points to an object
                     vec![format!("({{ {ct} s_ = {v}; cy_words_reach(&s_, sizeof s_, {x}); }})")]
                 };
-                shared.extend(part);
+                // two lists of one type are the same list or have nothing in common, unless their elements lead back to such a list; for two variables of the loop that is an error (below)
+                let inner = match self.k(target) { TyK::List(e) => self.may_hold(e, target), _ => true };
+                let name = format!("{}{name}", if t == target && !inner { "the same list as " } else { "part of " });
+                shared.extend(part.into_iter().map(|p| (p, list.clone(), name.clone())));
+            }
+        }
+        // The same for the arrays of the module gpu: the memory of one may be that of another one (`b = a`, `a.reshape(...)`), or belong to a part of something
+        let mut cells: Vec<(LocalId, TE)> = vec![];
+        deep(body, &mut |_| {}, &mut |s| {
+            if let SX::Set(TE { k: TX::Index(_, at), .. }, _) | SX::Aug(TE { k: TX::Index(_, at), .. }, ..) = &s.k {
+                if let TX::Op("gpu.touch", v) = &at.k {
+                    if let TX::Field(a, ..) = &v[0].k {
+                        if let TX::Local(l) = a.k {
+                            if way.is_none() && captures.contains(&l) && !cells.iter().any(|c| c.0 == l) {
+                                cells.push((l, v[0].clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        for k in 0..cells.len() {
+            let (w, cell) = cells[k].clone();
+            let (x, memory, array) = (self.ex(&cell), self.c.t.sh(cell.ty), self.c.adt(self.f.locals[w as usize].ty).map(|a| a.0));
+            let list = format!("'{}'", self.f.locals[w as usize].name);
+            let done: Vec<LocalId> = cells[..=k].iter().map(|c| c.0).collect();
+            for (v, t, name) in self.loop_sees(captures, &done, body) {
+                if t != UNIT && !self.may_hold(t, memory) {
+                    continue;
+                }
+                let part = if t == UNIT || self.is_ptr(t) { format!("cy_reaches({v}, {x})") } else { format!("({{ {} s_ = {v}; cy_words_reach(&s_, sizeof s_, {x}); }})", self.cty(t)) };
+                let how = if t != UNIT && self.c.adt(t).map(|a| a.0) == array { "in the same memory as " } else { "part of " };
+                shared.push((part, list.clone(), format!("{how}{name}")));
             }
         }
         shared.sort();
         shared.dedup();
         // a negative place counts from the end: when the loop goes on beyond 0, two iterations may have the same element
-        if !written.is_empty() && !matches!(lo.k, TX::Int(v) if v >= 0) {
-            shared.push(format!("(c{m}.base < 0 && e{m} > 0)"));
+        if !(written.is_empty() && cells.is_empty()) && !matches!(lo.k, TX::Int(v) if v >= 0) {
+            shared.push((format!("(c{m}.base < 0 && e{m} > 0)"), String::new(), String::new()));
         }
-        shared.extend(way.as_ref().map(|w| w.serial.clone()));
+        // (a loop of a @gpu function says nothing: which card there is, and whether its rounds may go side by side, is asked elsewhere)
+        // nor does one of the library: nobody can change it from outside
+        let quiet = way.is_some() || loc == "0" || self.c.modules[self.c.insts[self.f.inst as usize].module as usize].is_std;
+        shared.extend(way.as_ref().map(|w| (w.serial.clone(), String::new(), String::new())));
+        let run = if shared.is_empty() {
+            format!("cy_parallel_for(n_, par{n}, &c{m})")
+        } else if quiet {
+            format!("if (CY_UNLIKELY({})) cy_parallel_here(n_, par{n}, &c{m}); else cy_parallel_for(n_, par{n}, &c{m})", shared.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" || "))
+        } else {
+            // which of the tests it was: the program says why the loop is not faster
+            let why: String = shared.iter().enumerate().map(|(k, x)| format!("{} ? {} : ", x.0, k + 1)).collect();
+            let say: String = shared.iter().enumerate().map(|(k, (_, list, holder))| {
+                let (a, b) = if list.is_empty() { ("NULL".to_string(), "NULL".to_string()) } else { (c_str(list), c_str(holder)) };
+                format!("why_ == {} ? cy_in_order(&said_, {loc}, n_, {a}, {b}) : ", k + 1)
+            }).collect();
+            let mut when: Vec<String> = vec![];
+            // (the same list in two variables of the loop: an error, see below)
+            let twin = |h: &str| captures.iter().any(|r| h.strip_prefix("the same list as '").and_then(|h| h.split('\'').next()) == Some(&self.f.locals[*r as usize].name));
+            for (_, list, holder) in shared.iter().filter(|x| !twin(&x.2)) {
+                let x = if list.is_empty() { "it goes from a negative number beyond 0".to_string() } else { format!("{list} is {}", holder.split(", which").next().unwrap_or(holder)) };
+                if !when.contains(&x) { when.push(x); }
+            }
+            let text = format!("parallel loop: looks before it starts, and runs in order on one core when {}", when.join(", or when "));
+            if !when.is_empty() && !self.explained.iter().any(|x| x.0 == s.sp && x.1 == text) {
+                self.explained.push((s.sp, text));
+            }
+            format!("const int why_ = {why}0;\nif (CY_UNLIKELY(why_)) {{ static u8 said_; {say}(void)0; cy_parallel_here(n_, par{n}, &c{m}); }} else cy_parallel_for(n_, par{n}, &c{m})")
+        };
         for (k, w) in written.iter().enumerate().filter(|_| way.is_none()) {
             for r in captures {
                 let twin = r != w && !written[..k].contains(r) && self.c.t.sh(self.f.locals[*r as usize].ty) == self.c.t.sh(self.f.locals[*w as usize].ty);
@@ -1668,11 +1737,34 @@ impl Gen<'_> {
             self.card_header();
             o.push_str("cyg_settle();\n");
         }
-        writeln!(o, "{{ PC{n} c{m}; c{m}.base = {a}; i64 e{m} = {b};\nif (e{m} > CY_RANGE_MAX || c{m}.base < -CY_RANGE_MAX) cy_fail_overflow({loc});\nif (c{m}.base < e{m}) {{ i64 n_ = e{m} - c{m}.base;\n{init}{};", if shared.is_empty() { format!("cy_parallel_for(n_, par{n}, &c{m})") } else { format!("if (CY_UNLIKELY({})) cy_parallel_here(n_, par{n}, &c{m}); else cy_parallel_for(n_, par{n}, &c{m})", shared.join(" || ")) }).unwrap();
+        writeln!(o, "{{ PC{n} c{m}; c{m}.base = {a}; i64 e{m} = {b};\nif (e{m} > CY_RANGE_MAX || c{m}.base < -CY_RANGE_MAX) cy_fail_overflow({loc});\nif (c{m}.base < e{m}) {{ i64 n_ = e{m} - c{m}.base;\n{init}{};", run).unwrap();
         if !fold.is_empty() {
             writeln!(o, "i64 m_ = cy_par_chunks(n_); for (i64 k_ = 0; k_ < m_; k_++) {{\n{fold}}}").unwrap();
         }
         o.push_str("}}\n");
+    }
+
+    /// All that the rounds of a parallel loop may look at, apart from some variables: the C text, the type, and how a message names it
+    fn loop_sees(&mut self, captures: &[LocalId], skip: &[LocalId], body: &[TS]) -> Vec<(String, Ty, String)> {
+        let mut roots: Vec<(String, Ty, String)> = captures.iter().filter(|r| !skip.contains(r)).map(|r| {
+            let l = self.f.locals[*r as usize].clone();
+            (self.var(*r), l.ty, if l.name.starts_with('$') || l.name.is_empty() { "what the loop goes through".to_string() } else { format!("'{}', which the loop uses, too", l.name) })
+        }).collect();
+        // global variables, also those that only a function reads which the loop calls
+        let here = self.globals_here(body);
+        roots.extend(self.globals_behind(body).into_iter().map(|g| {
+            let n = &self.c.globals[g as usize].name;
+            (format!("g{g}"), self.c.globals[g as usize].ty, if here.contains(&g) { format!("'{n}', which the loop uses, too") } else { format!("'{n}', which a function uses that the loop calls") })
+        }));
+        // the variables of the function around it that the loop itself uses are among the captures; only a function that calls itself gets all of them
+        let whole = std::cell::Cell::new(false);
+        deep(body, &mut |e| if matches!(e.k, TX::SelfItem | TX::EnvGet(..)) { whole.set(true) }, &mut |_| {});
+        if self.f.env.is_some() && whole.get() {
+            roots.push((if self.f.gen { "g->env".into() } else { "env_".to_string() }, UNIT, "a variable of the function around it".into()));
+        }
+        roots.sort();
+        roots.dedup();
+        roots
     }
 }
 

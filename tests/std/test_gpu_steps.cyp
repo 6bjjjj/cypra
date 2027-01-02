@@ -272,26 +272,19 @@ def lost_arrays() -> list[u8]:
     return out
 test "arrays that nobody needs any more": both(lost_arrays)
 
-one_a, one_b = gpu.array(bits_of(40, 64)), gpu.zeros((40, 64), u8)
-def look_a() -> int: return sum([int(one_a[y, x]) << (x + y) % 13 for y in range(40) for x in range(64)])
-def look_b() -> int: return sum([int(one_b[y, x]) << (x + y) % 13 for y in range(40) for x in range(64)])
-def other_thread() -> list[int]:             # the main thread has not waited: the other one must see all rounds (with OpenGL it has to wait, as always)
-    out: list[int] = []
-    one_a.set([u8((i * i + i // 7) % 5 < 2) for i in range(40 * 64)])
-    for i in range(3):
-        for k in range(6 + i):
-            life(one_a, one_b)
-            life(one_b, one_a)
-        if not gpu._teams(): gpu.sync()
-        t = spawn look_a()
-        out.append(t.join())
-        life(one_a, one_b)
-        if not gpu._teams(): gpu.sync()
-        t = spawn look_b()
-        out.append(t.join())
-    gpu.sync()
-    return out
-test "another thread reads": both(other_thread)
+def lived(n: int) -> Field:
+    a, b = gpu.array(bits_of(40, 64)), gpu.zeros((40, 64), u8)
+    for k in range(n):
+        life(a, b)
+        a, b = b, a
+    return a
+def total(a: Field) -> int: return sum([int(a[y, x]) << (x + y) % 13 for y in range(40) for x in range(64)])
+one_a, one_b, one_c = lived(12), lived(13), lived(21)
+def look(i: int) -> int: return total(one_a) if i == 0 else total(one_b) if i == 1 else total(one_c)
+# the main thread has not waited: the other one must see all rounds (with OpenGL it has to wait, as always). Other threads see only what never changes again
+if not gpu._teams(): gpu.sync()
+seen = [t.join() for t in [spawn look(i % 3) for i in range(6)]]
+test "another thread reads": assert seen == [total(lived([12, 13, 21][i % 3])) for i in range(6)]
 
 # ---------------------------------------------------------------- the rule must not apply
 

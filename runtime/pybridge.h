@@ -17,8 +17,8 @@
              C with such an argument get a frame at once, as does next() of map, filter, itertools and classes written in Python.
              Other operators and comparisons never have a frame.
    Output.   sys.stdout and sys.stderr of Python write into the buffer of cy_out, so the order of all output is that of the program.
-   The end.  cy_exit_hook runs threading._shutdown() and the atexit functions, which may still call Cypra functions, then drops all
-             objects of the main heap (cy_heap_reset), so that Python closes its files, and finalizes Python. */
+   The end.  cy_exit_hook runs threading._shutdown() and the atexit functions, which may still call Cypra functions, then gives
+             back the objects of the main heap that are Python's (cy_heap_finish), so that Python closes its files, and finalizes Python. */
 #ifndef CY_PYBRIDGE_H
 #define CY_PYBRIDGE_H
 #include "cypra.h"

@@ -37,4 +37,7 @@ print(np.fromfile("tmp_h.bin", dtype=np.int64), np.fromfile("tmp_h.bin", dtype=i
 bio = io.BytesIO()
 np.save(bio, np.arange(3))
 print(len(bio.getvalue()))
-for n in ["tmp_a.npy", "tmp_b.npy", "tmp_c.npy", "tmp_d.npy", "tmp_e.npz", "tmp_f.npz", "tmp_g.txt", "tmp_h.bin"]: os.remove(n)
+np.savez("tmp_i.npz", a=np.array([1]), b=np.array([2]))
+np.savez("tmp_j.npz", b=np.array([2]), a=np.array([1]))
+with np.load("tmp_i.npz") as x, np.load("tmp_j.npz") as y: print(x.keys() == y.keys(), list(x.keys()), list(y.keys()))
+for n in ["tmp_a.npy", "tmp_b.npy", "tmp_c.npy", "tmp_d.npy", "tmp_e.npz", "tmp_f.npz", "tmp_g.txt", "tmp_h.bin", "tmp_i.npz", "tmp_j.npz"]: os.remove(n)

@@ -143,7 +143,7 @@ impl Gen<'_> {
         let x = &self.c.insts[f as usize];
         let mut new = crate::check::Inst {
             def: x.def.clone(), module: x.module, self_ty: x.self_ty, item: None, tparams: x.tparams.clone(), params: x.params.clone(), ret: x.ret, done: true, body, is_gen: false, name: x.name.clone(),
-            ret_used: false, from: x.from, raises: x.raises, known: x.known.clone(),
+            ret_used: false, from: x.from, raises: x.raises, known: x.known.clone(), asked: vec![], blind: self.apart.contains(&f), seen_as: x.seen_as.clone(),
         };
         // it is another function for `canon`
         new.known.extend(key.1.iter().map(|v| v.map(TX::Int)));

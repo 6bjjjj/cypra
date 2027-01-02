@@ -34,17 +34,17 @@ pub struct Compiled {
 }
 
 pub fn uses_blas(code: &str) -> bool {
-    code.contains("cy_gemm_") || code.contains("cy_sums_") || code.contains("cy_turn_")
+    crate::cgen::mentions(code, &["cy_gemm_", "cy_sums_", "cy_turn_"])
 }
 
 /// Does it call the kernel for many sums (runtime/dots.c), which needs no threads?
 pub fn uses_dots(code: &str) -> bool {
-    code.contains("cy_dots_")
+    crate::cgen::mentions(code, &["cy_dots_"])
 }
 
 /// Does the code mention what cores.h defines? The parts of a loop may be there without the loop: a function that is written twice (for the graphics card, too) leaves them behind.
 pub fn uses_cores(code: &str) -> bool {
-    code.contains("cy_loop_share") || code.contains("CyPart")
+    crate::cgen::mentions(code, &["cy_loop_share", "CyPart"])
 }
 
 /// Front end: source text to C.
@@ -110,19 +110,34 @@ fn check_again(path: &str, text: String, test: bool, editor: bool) -> (Checker, 
     let mut hints = std::collections::HashMap::new();
     let mut left = 200; // (a .py file may have many annotations that are not true)
     let mut clock = Clock::new();
+    // what was learnt from wrong guesses (check/guesses.rs) counts only when the program is right with it
+    let (mut trial, mut before, mut banned) = (vec![], std::collections::HashMap::new(), HashSet::new());
+    let (mut loose, mut tried) = (HashSet::new(), HashSet::new());
     loop {
         let mut c = Checker::new();
+        (c.banned, c.loose, c.tried) = (std::mem::take(&mut banned), std::mem::take(&mut loose), std::mem::take(&mut tried));
         c.testing = test;
         c.hints = std::mem::take(&mut hints);
+        c.give_types();
         let r = (|| {
             let entry = Loader::new().load_program(&mut c, path, text.clone())?;
+            c.stored_early();
             for m in c.order.clone() {
                 c.check_module(m, m == entry && !test)?;
             }
             c.finish(test || editor)
         })();
+        let early = c.wrong_guesses().and(c.asked_too_early());
+        let late = left == 1 && c.news.keys().any(|s| matches!(s, crate::check::widen::Spot::Open(_)));
+        let r = r.and(early).and(if late { Err(Error::new(Span::default(), "the types of this program depend on each other in a circle").hint("say what empty lists hold: xs: list[int] = []")) } else { Ok(()) });
         left -= 1;
         clock.step("types");
+        (banned, loose, tried) = (std::mem::take(&mut c.banned), std::mem::take(&mut c.loose), std::mem::take(&mut c.tried));
+        if c.news.is_empty() && r.is_err() && !trial.is_empty() && left > 0 {
+            banned.extend(trial.drain(..));
+            hints = std::mem::take(&mut before);
+            continue;
+        }
         if c.news.is_empty() || left == 0 {
             if r.is_ok() {
                 crate::check::stops::find(&mut c);
@@ -137,6 +152,11 @@ fn check_again(path: &str, text: String, test: bool, editor: bool) -> (Checker, 
             return (c, r.err());
         }
         hints = std::mem::take(&mut c.hints);
+        if !c.trial.is_empty() && trial.is_empty() {
+            before = hints.clone();
+            before.extend(c.news.iter().filter(|(s, _)| !c.trial.contains(s)).map(|(s, k)| (s.clone(), k.clone())));
+        }
+        trial.append(&mut c.trial);
         hints.extend(c.news.drain());
     }
 }
@@ -503,7 +523,11 @@ fn write_if_new(p: &Path, text: &str) -> std::io::Result<()> {
     }
     let tmp = p.with_extension(format!("tmp{}", std::process::id()));
     std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, p)
+    std::fs::rename(&tmp, p).or_else(|e| {
+        // Windows replaces no file that is open: another `cypra` has written it in the meantime, and its C compiler reads it
+        let _ = std::fs::remove_file(&tmp);
+        if std::fs::read_to_string(p).is_ok_and(|t| t == text) { Ok(()) } else { Err(e) }
+    })
 }
 
 /// Is the C compiler Clang? It has other names for some options, and other faults.

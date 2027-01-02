@@ -15,6 +15,9 @@ pub struct Parser {
     after: Vec<Stmt>,
     in_class: bool,
     in_trait: bool,
+    in_extern: bool,
+    /// What the C function says that was read last, see promises()
+    promised: (bool, Vec<String>, bool),
     depth: u32,
     /// Classes defined inside of functions and classes: they move to the top level.
     lifted: Vec<Stmt>,
@@ -58,7 +61,7 @@ impl Parser {
             }
             out.push(t.clone());
         }
-        Parser { toks: out, pos: 0, saw_yield: false, after: vec![], in_class: false, in_trait: false, depth, lifted: vec![], class_name: None, in_def: 0, data: None, ordered: false, classes: vec![], async_defs, typevars: vec![] }
+        Parser { toks: out, pos: 0, saw_yield: false, after: vec![], in_class: false, in_trait: false, in_extern: false, promised: (false, vec![], false), depth, lifted: vec![], class_name: None, in_def: 0, data: None, ordered: false, classes: vec![], async_defs, typevars: vec![] }
     }
     fn program(&mut self) -> Res<Vec<Stmt>> {
         let mut out = vec![];
@@ -619,6 +622,9 @@ impl Parser {
         let params = self.params(")", true)?;
         self.expect(")")?;
         let ret = if self.eat("->") { Some(self.type_expr()?).filter(|t| !vague(t, false)) } else { None };
+        if self.in_extern {
+            self.promises(&params)?;
+        }
         let saved = std::mem::replace(&mut self.saw_yield, false);
         let body = if self.at(":") {
             let dots = self.op_at(1, "...") && matches!(self.peek_at(2), Tok::Newline);
@@ -665,6 +671,37 @@ impl Parser {
         })
     }
 
+    /// What the declaration of a C function says about threads: `at_exit`, `threadsafe`, or `threadsafe changes a, b`
+    fn promises(&mut self, params: &[Param]) -> Res<()> {
+        self.promised = (false, vec![], false);
+        if self.name_is(0, "at_exit") {
+            self.next();
+            self.promised.2 = true;
+        }
+        if self.name_is(0, "changes") {
+            return Err(Error::new(self.span(), "'changes' belongs after 'threadsafe'").hint("extern def f(a: ptr, n: int) threadsafe changes a"));
+        }
+        if !self.name_is(0, "threadsafe") {
+            return Ok(());
+        }
+        self.next();
+        self.promised.0 = true;
+        if !self.name_is(0, "changes") {
+            return Ok(());
+        }
+        self.next();
+        loop {
+            let (name, sp) = self.ident("the name of a parameter")?;
+            if !params.iter().any(|p| p.name == name) {
+                return err(sp, format!("'{name}' is no parameter of this function"));
+            }
+            self.promised.1.push(name);
+            if !self.eat(",") {
+                return Ok(());
+            }
+        }
+    }
+
     fn extern_def(&mut self) -> Res<SK> {
         self.next();
         let mut info = ExternInfo::default();
@@ -678,7 +715,11 @@ impl Parser {
             let Tok::Str(s) = self.next().tok else { return err(sp, "expected a library name string after 'link'") };
             info.link = Some(s);
         }
-        let mut f = self.func_def(vec![])?;
+        self.in_extern = true;
+        let f = self.func_def(vec![]);
+        self.in_extern = false;
+        let mut f = f?;
+        (info.threadsafe, info.changes, info.at_exit) = std::mem::take(&mut self.promised);
         if f.body.is_some() {
             return err(f.span, "extern functions have no body");
         }
@@ -711,6 +752,8 @@ impl Parser {
         let python_enum = c.bases.iter().filter(|b| !own(b)).find_map(|b| crate::sugar::is_enum_base(b)).map(|b| b.to_string());
         self.classes.push(c.name.clone());
         let named = c.bases.iter().any(|b| matches!(&b.kind, TK::Name(n, _) if matches!(n.as_str(), "NamedTuple" | "typing.NamedTuple")));
+        // class Kind(str, Enum): the members are texts themselves
+        let mixed = c.bases.iter().any(|b| matches!(&b.kind, TK::Name(n, _) if matches!(n.as_str(), "str" | "int" | "float")));
         if python_enum.is_some() {
             c.kind = ClassKind::Enum;
             c.bases.clear();
@@ -737,9 +780,11 @@ impl Parser {
         self.class_name = outer;
         r?;
         if let Some(b) = python_enum {
-            crate::sugar::finish_enum(&mut c, &b)?;
+            crate::sugar::finish_enum(&mut c, &b, mixed)?;
         }
         if named {
+            // `SIZE = 3` in the body belongs to the class: fields have a type
+            c.fields.iter_mut().filter(|f| !f.typed).for_each(|f| f.shared = true);
             crate::sugar::finish_named(&mut c);
         }
         crate::sugar::finish_data(&mut c);

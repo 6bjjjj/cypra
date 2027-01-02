@@ -15,10 +15,10 @@ import datetime as _dt
 import os.path as _path
 import sys as _sys
 
-extern def cys_time_now() -> float
-extern def cys_pid() -> int
-extern def cys_rename(src: str, dst: str, replace: bool)
-extern def cys_remove(path: str)
+extern def cys_time_now() -> float threadsafe
+extern def cys_pid() -> int threadsafe
+extern def cys_rename(src: str, dst: str, replace: bool) threadsafe
+extern def cys_remove(path: str) threadsafe
 
 NOTSET = 0
 DEBUG = 10

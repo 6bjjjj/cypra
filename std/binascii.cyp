@@ -43,8 +43,8 @@ def crc32(data, value: int = 0) -> int: return _zlib.crc32(_bytes(data), value)
 
 # Whole groups with vectors, where the processor has them: how many bytes, or characters from i on, these functions have used (perhaps none).
 # They append to `out` within the memory that is reserved.
-extern "b64.h" def cyc_encode(d: list[u8], out: list[u8], c62: u8, c63: u8) -> int
-extern "b64.h" def cyc_decode(d: list[u8], i: int, out: list[u8]) -> int
+extern "b64.h" def cyc_encode(d: list[u8], out: list[u8], c62: u8, c63: u8) -> int threadsafe changes out
+extern "b64.h" def cyc_decode(d: list[u8], i: int, out: list[u8]) -> int threadsafe changes out
 
 _SET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 def b2a_base64(data, newline: bool = True) -> list[u8]:

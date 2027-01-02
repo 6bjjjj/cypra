@@ -5,8 +5,7 @@ a `CyR`, of which `cy_s()` makes a `CyS` (text.h); "None" is `CY_S_NONE`. Failur
 `FileNotFoundError` for a missing path or program, `ValueError` for bad arguments. The texts are Python's, in English on every
 system, for example `No such file or directory: 'x'`. Paths are UTF-8; Windows paths may be longer than 260 characters.
 Nothing has to be linked besides kernel32 and the C library: `ws2_32.dll` and `bcryptprimitives.dll` are loaded at first use.
-Every function may be called from any thread, except that on POSIX `cys_setenv` must not run at the same time as another
-environment access.
+Every function may be called from any thread; the declaration in the library says so with the word `threadsafe`.
 
 | Signature | Meaning |
 |---|---|

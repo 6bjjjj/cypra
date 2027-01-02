@@ -13,15 +13,15 @@
 
 import os.path as _path, os as _os, glob as _glob
 
-extern def cys_exists(path: str) -> bool
-extern def cys_isfile(path: str) -> bool
-extern def cys_isdir(path: str) -> bool
-extern def cys_listdir(path: str) -> list[str]
-extern def cys_mkdir(path: str, parents: bool)
-extern def cys_remove(path: str)
-extern def cys_rmdir(path: str)
-extern def cys_abspath(path: str) -> str
-extern def cys_tempdir() -> str
+extern def cys_exists(path: str) -> bool threadsafe
+extern def cys_isfile(path: str) -> bool threadsafe
+extern def cys_isdir(path: str) -> bool threadsafe
+extern def cys_listdir(path: str) -> list[str] threadsafe
+extern def cys_mkdir(path: str, parents: bool) threadsafe
+extern def cys_remove(path: str) threadsafe
+extern def cys_rmdir(path: str) threadsafe
+extern def cys_abspath(path: str) -> str threadsafe
+extern def cys_tempdir() -> str threadsafe
 
 _WIN = _os.name == "nt"
 _SEP = _os.sep

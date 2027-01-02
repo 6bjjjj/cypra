@@ -249,6 +249,8 @@ static CY_FN void D_(remove_)(D* d, i64 e, u64 i) {
   d->h.flags++;
   while (d->used > 0 && ents[d->used - 1].hash == 0) d->used--;
   if (d->first > d->used) d->first = (u32)d->used;
+  /* who asks for the oldest entry and takes it away, again and again, must not walk over all holes each time */
+  if (e == (i64)d->first) while (d->first < d->used && ents[d->first].hash == 0) d->first++;
 }
 
 static inline CY_FN D* D_(new)(i64 cap) {
@@ -385,6 +387,7 @@ static CY_FN void D_(move)(D* d, K key, bool last, const CyLoc* loc) {
   const i64 to = last ? d->used++ : --d->first;
   d->ents[to] = d->ents[e];
   memset(&d->ents[e], 0, sizeof(E));
+  if (e == (i64)d->first) while (d->ents[d->first].hash == 0) d->first++; /* the entry at `to` is a live one */
   if (!d->index) d->tags &= ~(0xFFull << 8 * e);
   D_(note_)(d, slot, h, to);
   while (d->ents[d->used - 1].hash == 0) d->used--;

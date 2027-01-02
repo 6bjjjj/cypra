@@ -23,7 +23,7 @@
 import json as _json, shutil as _shutil, textwrap as _textwrap
 from pathlib import Path as _Path
 
-extern def cys_args() -> list[str]
+extern def cys_args() -> list[str] threadsafe
 
 SUPPRESS = "==SUPPRESS=="
 OPTIONAL = "?"

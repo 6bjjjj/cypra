@@ -177,7 +177,14 @@ typedef struct CyHandler { struct CyHandler* prev; CyExc* exc; CyFrame* frames; 
 #define CY_TRY(H) ((H).prev = cy_th.handlers, (H).frames = cy_th.frames, (H).show_depth = cy_th.show_depth, (H).gens = cy_th.gens, cy_th.handlers = &(H), cy_setjmp(&(H).jb) == 0)
 #define CY_POP(H) (cy_th.handlers = (H).prev)
 
+bool cy_on_main(void);      /* is this the thread that runs the modules? */
 CY_COLD CY_NORET void cy_throw(CyExc* e, const CyLoc* loc);  /* loc may be NULL: keeps e->loc (re-raise) */
+#ifndef _WIN32
+const char* cy_getenv(const char* name);
+bool cy_setenv(const char* name, const char* value); /* instead of setenv() and unsetenv(), which free what other threads read, see os.c */
+#else
+#define cy_getenv getenv /* the C library has a table of its own there, which we never change while threads run */
+#endif
 CY_COLD CY_NORET void cy_raise(CyExcKind kind, const CyLoc* loc, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
 CY_COLD CY_NORET void cy_raise_more(CyExcKind kind, const CyLoc* loc, const char* text, const char* fmt, ...); /* fmt: the detail of the report */
 CY_COLD CY_NORET void cy_fail_index(i64 index, i64 len, const CyLoc* loc);
@@ -231,6 +238,7 @@ typedef struct CyThread {
   CyHandler* handlers;
   CyHeap* heap;
   void* stack_base;       /* highest stack address to scan */
+  char* stack_end;        /* functions that go as deep as data is nested go down to here, see cy_deep() */
   void* extra;            /* the exception raised last (CyExc*), see cys_raised_type() */
   CyFrame* frames;        /* innermost recorded call (--debug only) */
   const void* showing[CY_SHOWN]; /* objects whose repr is being built, so that cycles end */
@@ -241,10 +249,18 @@ typedef struct CyThread {
   u32 next_id;            /* last identity number given out by cy_hash_id */
   CyHandler* chunk;       /* does this thread work on rounds of a shared loop (cores_rt.h)? Where it goes when they fail */
   bool sharing;           /* has this thread shared a loop out? */
+  bool reach_full;        /* cy_reaches() said yes because there were too many objects */
   char* low;              /* how far down the stack of `low_fiber` the last collection looked, or where it was cleared since */
   u32 low_fiber, collections;
+  i64 others;             /* how often other code of the program ran in this thread while a function of the library waited: another fiber, or the function of a signal */
   i32 gens;               /* generators at work that StopIteration could leave (cgen/stops.rs): on its way through one it becomes a RuntimeError */
+  i64 date_at;            /* the second for which `date` holds the line of a server's answers with its date, `date_n` bytes; 0: none yet. See http_date() in os.c */
+  i32 date_n;
+  char date[44];
+  bool line_ended;        /* had the last line that input() gave this thread an end? */
   u64 serial, odd;        /* number of the last large object of this thread, and what `serial` was when something happened that may keep one (cy_odd) */
+  u32 sender_n;           /* so many bytes of `sender` are the address (struct sockaddr_storage) that the last packet of this thread came from, see cys_udp_recv() */
+  u64 sender[16];
 } CyThread;
 #if defined(CY_MT) && defined(_WIN32) && defined(__x86_64__)
 /* CY_MT is defined for the runtime and the program when the program uses threads. gcc's __thread is an emulation on
@@ -261,6 +277,24 @@ extern __thread CyThread cy_th;
 #else
 extern CyThread cy_th;
 #endif
+
+/* For functions of the library that call themselves as often as data is nested, which a visitor of a server may decide. A full stack ends the program (RecursionError), so they
+   raise a RuntimeError while a quarter of it is still free. */
+CY_COLD CY_NORET void cy_too_deep(void);
+bool cy_show_enter(const void* container); /* gc.c: the text of it is being made; false: already, so it holds itself */
+#define CY_STACK(base) (cy_th.stack_base = (base), cy_th.stack_end = (char*)cy_th.stack_base - ((cy_th.fiber ? 6 : 48) << 20))
+CY_INLINE void cy_deep(void) {
+#if defined(__x86_64__) /* __builtin_frame_address() would cost every function that asks a register */
+  char* sp;
+  __asm__("movq %%rsp, %0" : "=r"(sp));
+#elif defined(__aarch64__)
+  char* sp;
+  __asm__("mov %0, sp" : "=r"(sp));
+#else
+  char* sp = (char*)__builtin_frame_address(0);
+#endif
+  if (CY_UNLIKELY(sp < cy_th.stack_end)) cy_too_deep();
+}
 
 /* Identity hash of a class instance: a number kept in the header, so that it survives copying to another thread. */
 CY_INLINE u64 cy_hash_id(void* obj) {
@@ -381,7 +415,8 @@ CY_INLINE bool cy_region_wanted(CySite* s) { /* threads may share a site */
   if (n) __atomic_store_n(&s->skip, n - 1, __ATOMIC_RELAXED);
   return !n;
 }
-void cy_region_ready(void); /* before cy_region_enter() when site->used is not 0; there, too, site may be NULL */
+CY_INLINE u32 cy_region_used(const CySite* s) { return __atomic_load_n(&s->used, __ATOMIC_RELAXED); }
+void cy_region_ready(void); /* before cy_region_enter() when cy_region_used(); there, too, site may be NULL */
 void cy_region_enter(CyRegion* r, const u8* classes, u32 n, CySite* site);
 void cy_region_leave(CyRegion* r, const u8* classes, u32 n, CySite* site); /* site may be NULL */
 /* The same for a call whose result is a text, or a new list of numbers: the result goes on living, and may move */
@@ -595,7 +630,7 @@ void cy_file_flush(CyFile* f, const CyLoc* loc);
 void cy_file_close(CyFile* f);                                /* idempotent */
 void cy_file_finalize(void* f);
 CY_NORET void cy_exit(i64 code);                              /* flushes stdout and files */
-extern void (*cy_exit_hook)(void);   /* run first by cy_exit; pybridge.c shuts Python down here */
+extern void (*cy_exit_hook)(void);   /* run by cy_exit, behind the functions of atexit; pybridge.c shuts Python down here */
 
 /* ------------------------------------------------------------------ threads (thread.c, CY_MT only) */
 
@@ -634,6 +669,9 @@ void cy_parallel_here(i64 n, CyParFn fn, void* ctx);          /* the same chunks
 /* Does the object graph below `root` (NULL: nothing) contain `target`? For parallel loops: true also when the graph is too big to tell. */
 bool cy_reaches(const void* root, const void* target);
 bool cy_words_reach(const void* value, size_t size, const void* target);
+/* Says once for each loop on standard error that its n rounds run in order, and why: `list`, which it writes, is `holder` ("part of 'grid', ..."); NULL: it goes from a negative number
+   beyond 0. Not with CYPRA_NOTES=off, and not when the loop would stay on one core anyway. `said`: this piece of code has said it. */
+void cy_in_order(u8* said, const CyLoc* loc, i64 n, const char* list, const char* holder);
 i64 cy_cpu_count(void);                                       /* threads of a parallel loop, see CYPRA_THREADS */
 
 /* x[r * xr + c] += a[r * ar + k * ak] * y[k * yk + c] for all r < rows, k < inner, c < cols; see blas.c */

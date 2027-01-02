@@ -147,6 +147,9 @@ async function grammar() {
   scope("extern \"sqlite3.h\" link \"sqlite3\" def v() -> cstr", "extern", "storage.modifier.extern");
   scope("extern \"sqlite3.h\" link \"sqlite3\" def v() -> cstr", "link", "storage.modifier.link");
   scope("extern \"sqlite3.h\" link \"sqlite3\" def v() -> cstr", "v", "entity.name.function");
+  scope("extern def f(a: ptr) -> int threadsafe changes a", "threadsafe", "storage.modifier.threadsafe");
+  scope("extern def f(a: ptr) -> int threadsafe changes a", "changes", "storage.modifier.changes");
+  scope("extern def f(a: ptr) threadsafe", "threadsafe", "storage.modifier.threadsafe");
   scope("parallel for i in range(n):", "parallel", "keyword.control.parallel");
   scope("xs = parallel [f(x) for x in ys]", "parallel", "keyword.control.parallel");
   scope("parallel = 1", "parallel", "variable.other");

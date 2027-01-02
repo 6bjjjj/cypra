@@ -5,15 +5,15 @@
 #
 # Differences from Python: version_info says 3.12, the version whose results Cypra follows; implementation.name is "cypra". path, modules, settrace(), getrefcount() and the like do not exist.
 
-extern def cys_args() -> list[str]
-extern def cys_platform() -> str
-extern def cys_getenv(name: str) -> str?
-extern def cy_out_flush()
-extern def cys_exe_path() -> str
-extern def cys_raised_type() -> str
-extern def cys_raised_text() -> str
-extern def cys_isatty(fd: int) -> bool
-extern def cys_input_ended() -> bool
+extern def cys_args() -> list[str] threadsafe
+extern def cys_platform() -> str threadsafe
+extern def cys_getenv(name: str) -> str? threadsafe
+extern def cy_out_flush() threadsafe
+extern def cys_exe_path() -> str threadsafe
+extern def cys_raised_type() -> str threadsafe
+extern def cys_raised_text() -> str threadsafe
+extern def cys_isatty(fd: int) -> bool threadsafe
+extern def cys_input_ended() -> bool threadsafe
 
 argv = cys_args()
 _OS = cys_platform()
@@ -134,7 +134,7 @@ struct Stdin:
     def readable(self) -> bool: return True
     def reconfigure(self, encoding: str = "utf-8", errors: str = "strict"): pass
 
-extern "sysout.h" def cyo_write(data: list[u8])
+extern "sysout.h" def cyo_write(data: list[u8]) threadsafe
 # sys.stdout.buffer: the same stream for bytes, in one order with print()
 struct StdoutBytes:
     def write(self, data: list[u8]) -> int:

@@ -1,4 +1,4 @@
-import json
+import json, os
 from collections import Counter, defaultdict
 from json import Value
 extern def cys_tempdir() -> str
@@ -274,3 +274,45 @@ test "directly into types":
         assert "Missing 'id' of Item" in str(e)
         n += 1
     assert n == 1
+
+class Nested:
+    next: Nested?
+    kids: list[Nested]
+def typed(s: str) -> int:
+    x: Nested = json.loads(s)
+    n = 0
+    y: Nested? = x
+    while y is not None:
+        n += 1
+        y = y.next
+    return n
+def tried(f) -> str:
+    try: return str(f())
+    except RuntimeError as e: return str(e).split(":")[0]
+    except ValueError as e: return "ValueError"
+test "a visitor of a server decides how deep his data is nested":
+    # a full stack would end the program, so what goes as deep as the data raises before that
+    full = "maximum recursion depth exceeded"
+    def both(n: int) -> list[Value]: return [json.loads("[" * n + "]" * n), json.loads('{"a":' * n + "1" + "}" * n)]
+    for v in both(20000 if os.getenv("CY_GC_STRESS") is None else 500):
+        w = json.loads(json.dumps(v))
+        assert str(v).replace("'", '"').replace(" ", "") == json.dumps(v, separators=(",", ":")) == json.dumps(v, sort_keys=True, separators=(",", ":"))
+        assert v == w and not v != w
+    if os.getenv("CY_GC_STRESS") is not None: return                        # a collection at every step looks through the whole stack each time: that takes hours
+    for v, w in zip(both(3_000_000), both(3_000_000)):
+        assert tried(lambda: str(v)) == full and tried(lambda: v == w) == full
+        assert tried(lambda: json.dumps(v)) in [full, "ValueError"] and tried(lambda: json.dumps(v, sort_keys=True)) in [full, "ValueError"]
+        assert str(json.of([1, "a"])) == "[1, 'a']"                         # and the program goes on
+    n = 3000
+    assert typed('{"kids":[],"next":' * n + "null" + "}" * n) == n
+    n = 2_000_000
+    assert tried(lambda: typed('{"kids":[],"next":' * n + "null" + "}" * n)) == full
+    assert tried(lambda: typed('{"next":null,"kids":[' * n + "]}" * n)) == full
+    # what holds itself
+    loop = Value.List([Value.Int(1)])
+    loop.as_list().append(loop)
+    assert str(loop) == "[1, [...]]" and str([loop]) == "[[1, [...]]]"
+    round = json.loads('{"b": [2]}')
+    round["a"] = round
+    assert str(round) == "{'b': [2], 'a': {...}}"
+    assert str(json.loads('{"it\'s": ["a\\nb", 1.5, true, null, {}, []]}')) == """{"it's": ['a\\nb', 1.5, True, None, {}, []]}"""

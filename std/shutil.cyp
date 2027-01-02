@@ -11,18 +11,18 @@ import glob as _glob
 import os as _os
 import os.path as path
 
-extern def cys_platform() -> str
-extern def cys_getenv(name: str) -> str?
-extern def cys_exists(path: str) -> bool
-extern def cys_isfile(path: str) -> bool
-extern def cys_isdir(path: str) -> bool
-extern def cys_listdir(path: str) -> list[str]
-extern def cys_mkdir(path: str, parents: bool)
-extern def cys_remove(path: str)
-extern def cys_rmdir(path: str)
-extern def cys_disk(path: str, free: bool) -> int
-extern def cys_copyfile(src: str, dst: str, link: bool) -> bool
-extern def cys_streams(path: str) -> list[str]
+extern def cys_platform() -> str threadsafe
+extern def cys_getenv(name: str) -> str? threadsafe
+extern def cys_exists(path: str) -> bool threadsafe
+extern def cys_isfile(path: str) -> bool threadsafe
+extern def cys_isdir(path: str) -> bool threadsafe
+extern def cys_listdir(path: str) -> list[str] threadsafe
+extern def cys_mkdir(path: str, parents: bool) threadsafe
+extern def cys_remove(path: str) threadsafe
+extern def cys_rmdir(path: str) threadsafe
+extern def cys_disk(path: str, free: bool) -> int threadsafe
+extern def cys_copyfile(src: str, dst: str, link: bool) -> bool threadsafe
+extern def cys_streams(path: str) -> list[str] threadsafe
 
 _WIN = cys_platform() == "windows"
 

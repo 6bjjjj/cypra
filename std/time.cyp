@@ -9,13 +9,13 @@
 import datetime as _dt
 from _timetuple import struct_time
 
-extern def cys_time_now() -> float
-extern def cys_time_mono() -> float
-extern def cys_time_ns() -> int
-extern def cys_sleep(seconds: float)
-extern def cys_utc_offset(unix: int) -> int
-extern def cys_cpu_time() -> int
-extern def cys_platform() -> str
+extern def cys_time_now() -> float threadsafe
+extern def cys_time_mono() -> float threadsafe
+extern def cys_time_ns() -> int threadsafe
+extern def cys_sleep(seconds: float) threadsafe
+extern def cys_utc_offset(unix: int) -> int threadsafe
+extern def cys_cpu_time() -> int threadsafe
+extern def cys_platform() -> str threadsafe
 _WINDOWS = cys_platform() == "windows"
 
 # Seconds since 1970-01-01 UTC.

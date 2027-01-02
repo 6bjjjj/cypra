@@ -28,7 +28,7 @@ static DWORD WINAPI cyj_watch(void* first) {
   CyPad p;
   if (!first) __atomic_add_fetch(&cyj.threads, 1, __ATOMIC_RELAXED);
   do {
-    for (DWORD i = 0; i < 4; i++) if (!cyj.fake && !__atomic_load_n(&cyj.here[i], __ATOMIC_ACQUIRE) && cyj_get(i, &p) == 0) __atomic_store_n(&cyj.here[i], 1, __ATOMIC_RELEASE);
+    for (DWORD i = 0; i < 4; i++) if (!__atomic_load_n(&cyj.fake, __ATOMIC_ACQUIRE) && !__atomic_load_n(&cyj.here[i], __ATOMIC_ACQUIRE) && cyj_get(i, &p) == 0) __atomic_store_n(&cyj.here[i], 1, __ATOMIC_RELEASE);
     if (first) return 0;
     Sleep(500);
   } while (!cyj_turn(CYJ_ENDS, CYJ_NONE));
@@ -57,11 +57,11 @@ static bool cyj_start(void) {
   return true;
 }
 static void cyj_read_(i64 i) {
-  if (!cyj.fake && cyj.here[i] && cyj_get(( DWORD)i, &cyj.pad[i]) != 0) __atomic_store_n(&cyj.here[i], 0, __ATOMIC_RELEASE);
+  if (!cyj.fake && __atomic_load_n(&cyj.here[i], __ATOMIC_ACQUIRE) && cyj_get(( DWORD)i, &cyj.pad[i]) != 0) __atomic_store_n(&cyj.here[i], 0, __ATOMIC_RELEASE);
 }
 static bool cyj_rumble(i64 i, f64 low, f64 high) {
   CyRumble r = { (u16)(low * 65535), (u16)(high * 65535) };
-  return !cyj.fake && cyj_set && cyj.here[i & 3] && cyj_set((DWORD)i & 3, &r) == 0;
+  return !cyj.fake && cyj_set && __atomic_load_n(&cyj.here[i & 3], __ATOMIC_ACQUIRE) && cyj_set((DWORD)i & 3, &r) == 0;
 }
 static i64 cyj_power(i64 i) { /* 0 empty ... 3 full, 4 cable, -1 unknown */
   CyBattery b = { 255, 0 };
@@ -90,9 +90,11 @@ static bool cyj_read(i64 i, const void* out) {
 static i64 cyj_threads(void) { return __atomic_load_n(&cyj.threads, __ATOMIC_RELAXED); }
 /* For tests: from now on only controllers made up here exist */
 static void cyj_pretend(i64 i, bool here, i64 buttons, i64 lt, i64 rt, i64 lx, i64 ly, i64 rx, i64 ry) {
-  if (!cyj.fake) memset(cyj.here, 0, sizeof cyj.here);
-  cyj.fake = 1;
+  if (!cyj.fake) {
+    __atomic_store_n(&cyj.fake, 1, __ATOMIC_RELEASE);
+    for (i32 k = 0; k < 4; k++) __atomic_store_n(&cyj.here[k], 0, __ATOMIC_RELEASE);
+  }
   cyj.pad[i & 3] = (CyPad){ 0, (u16)buttons, (u8)lt, (u8)rt, (i16)lx, (i16)ly, (i16)rx, (i16)ry };
-  cyj.here[i & 3] = here;
+  __atomic_store_n(&cyj.here[i & 3], here, __ATOMIC_RELEASE);
 }
 #endif

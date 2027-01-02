@@ -7,11 +7,11 @@
 import _libm as _m
 
 # (only the way to the loudspeakers is not Cypra)
-extern "sound.h" link "ole32" def cym_open(rate: int, size: int, how: int) -> bool
-extern "sound.h" def cym_shut()
-extern "sound.h" def cym_wait() -> int
-extern "sound.h" def cym_put(x: list[f32], start: int, n: int)
-extern "sound.h" def cym_done()
+extern "sound.h" link "ole32" def cym_open(rate: int, size: int, how: int) -> bool threadsafe
+extern "sound.h" def cym_shut() threadsafe
+extern "sound.h" def cym_wait() -> int threadsafe
+extern "sound.h" def cym_put(x: list[f32], start: int, n: int) threadsafe
+extern "sound.h" def cym_done() threadsafe
 
 VOICES = 257            # the channels 0 ... 255 and one for the music
 MUSIC = 256
@@ -302,20 +302,21 @@ def run(rate: int, size: int, how: int, orders: Channel[Order], news: Channel[Re
         cym_shut()
         news.send(Report(-1, 1, 0, False))
         return
-    news.send(Report(-1, 0, 0, False))
-    e = Engine(news)
-    at = BLOCK
-    while not e.done:
-        n = cym_wait()
-        if n < 0: break
-        while n > 0:
-            if at == BLOCK:
-                while (o := orders.try_recv()) is not None: e.obey(o)
-                e.mix(BLOCK)
-                at = 0
-            m = min(n, BLOCK - at)
-            cym_put(e.out, at, m)
-            at += m
-            n -= m
-        cym_done()
-    cym_shut()
+    try:
+        news.send(Report(-1, 0, 0, False))
+        e = Engine(news)
+        at = BLOCK
+        while not e.done:
+            n = cym_wait()
+            if n < 0: break
+            while n > 0:
+                if at == BLOCK:
+                    while (o := orders.try_recv()) is not None: e.obey(o)
+                    e.mix(BLOCK)
+                    at = 0
+                m = min(n, BLOCK - at)
+                cym_put(e.out, at, m)
+                at += m
+                n -= m
+            cym_done()
+    finally: cym_shut()

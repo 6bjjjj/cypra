@@ -18,8 +18,8 @@ pub(super) struct When {
     seen: HashMap<InstId, (Tasks, Tasks)>,
     /// The same for the functions that the walk is in now
     open: Vec<Tasks>,
-    /// Functions that are used as values: any of them may run where a function value is called
-    values: Vec<InstId>,
+    /// Functions that are used as values, each with its type: those of the same type may run where a function value is called
+    values: Vec<(Ty, InstId)>,
     /// Methods that change the struct they belong to
     pub changers: HashSet<InstId>,
     news: bool,
@@ -53,7 +53,7 @@ impl Fx<'_> {
             let mut v = vec![];
             let mut spawned: Vec<*const TE> = vec![];
             walk::deep(&self.c.insts[*i as usize].body.stmts, &mut |e| match &e.k {
-                TX::ItemFn(_, j) => v.push(*j),
+                TX::ItemFn(_, j) => v.push((self.c.t.sh(e.ty), *j)),
                 TX::Spawn(c) => spawned.push(&**c),
                 _ => {}
             }, &mut |_| {});
@@ -91,7 +91,7 @@ impl Fx<'_> {
             }
             // At any time: a generator goes on, a thread of `threading` gets its turn, the runtime calls a function that the program has left for later. And the tasks run at the same time as
             // all others, also as another one of their own kind.
-            let any: BTreeSet<InstId> = all.iter().copied().filter(|i| self.c.insts[*i as usize].is_gen).chain(w.values.iter().copied()).chain(w.all.iter().copied()).collect();
+            let any: BTreeSet<InstId> = all.iter().copied().filter(|i| self.c.insts[*i as usize].is_gen).chain(w.values.iter().map(|x| x.1)).chain(w.all.iter().copied()).collect();
             for i in any {
                 let tasks = w.all.clone();
                 self.when_called(&mut w, i, &tasks);
@@ -142,8 +142,14 @@ impl Fx<'_> {
         match &call.k {
             TX::Call(j, _) | TX::CallItem(j, ..) => vec![*j],
             TX::CallVirt(v, _) => self.c.virts[*v as usize].impls.iter().map(|x| x.1).collect(),
-            _ => w.values.clone(),
+            TX::CallFn(x, _) => self.values_like(w, x.ty),
+            _ => w.values.iter().map(|x| x.1).collect(),
         }
+    }
+    /// The functions that a value of this type may be
+    fn values_like(&self, w: &When, t: Ty) -> Vec<InstId> {
+        let t = self.c.t.sh(t);
+        w.values.iter().filter(|x| x.0 == t).map(|x| x.1).collect()
     }
 
     fn when_stmt(&mut self, w: &mut When, s: &TS, now: Tasks) -> Tasks {
@@ -237,7 +243,14 @@ impl Fx<'_> {
         let calls: Vec<InstId> = match &e.k {
             TX::Call(j, _) | TX::CallItem(j, ..) | TX::New(Some(j), ..) => vec![*j],
             TX::CallVirt(v, _) => self.c.virts[*v as usize].impls.iter().map(|x| x.1).collect(),
-            TX::CallFn(..) => w.values.clone(),
+            TX::CallFn(x, _) => self.values_like(w, x.ty),
+            // what is called when the main program has ended meets no assignment of it
+            TX::CallExtern(i, _) if self.c.externs[*i as usize].def.ext.as_ref().is_some_and(|x| x.at_exit) => vec![],
+            // C and Python know the functions that they are given. They may keep them and call them later: this is the earliest moment.
+            TX::Op("py.from", a) | TX::CallExtern(_, a) => {
+                let types: BTreeSet<Ty> = a.iter().flat_map(|x| self.functions_in(x.ty)).collect();
+                types.into_iter().flat_map(|t| self.values_like(w, t)).collect()
+            }
             TX::WalrusGlobal(g, _) => {
                 self.when_changed(w, *g, true, &now);
                 vec![]

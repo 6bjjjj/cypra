@@ -621,7 +621,8 @@ fn show_func(f: &FuncDef, skip: usize, types: Option<(&[String], &str)>) -> Stri
     let tp = if f.tparams.is_empty() { String::new() } else { format!("[{}]", f.tparams.join(", ")) };
     let ret = f.ret.as_ref().map(show_type).or_else(|| types.map(|t| t.1.to_string())).filter(|r| r != "None" && r != "?");
     let ret = ret.map(|r| format!(" -> {r}")).unwrap_or_default();
-    format!("{}{tp}({}){ret}", f.name, ps.join(", "))
+    let words = f.ext.as_ref().filter(|x| x.threadsafe).map(|x| format!(" threadsafe{}", if x.changes.is_empty() { String::new() } else { format!(" changes {}", x.changes.join(", ")) })).unwrap_or_default();
+    format!("{}{tp}({}){ret}{words}", f.name, ps.join(", "))
 }
 
 fn docstring(body: &[Stmt]) -> Option<String> {

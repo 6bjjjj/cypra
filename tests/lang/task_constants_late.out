@@ -1,0 +1,8 @@
+exit 1
+task_constants_late.cyp:6:5: error: spawned code uses the global variable 'SIZE', which other threads may change
+ 6 |     spawn part(q)
+         ^^^^^
+  hint: give it its value before the first task starts, or pass the value as an argument
+task_constants_late.cyp:2:35: note: it may be assigned while the task is running
+ 2 | def part(q: Channel[int]): q.send(SIZE)
+                                       ^^^^

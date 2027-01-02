@@ -1,0 +1,15 @@
+exit 0
+1 a 2.5 [9, 8, 9, 10]
+[13, 12, 13, 14]
+[16, 16, 16, 16, 16, 16]
+[16, 16, 16, 16]
+[4, 1, 4, 1, 4]
+[[7, 9], [9]]
+par_note_once.cyp:3: note: this parallel loop runs in order on one core: 'row' is part of 'grid', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_note_once.cyp:9: note: this parallel loop runs in order on one core: 'row' is part of 'grid', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_note_once.cyp:23: note: this parallel loop runs in order on one core: 'row' is part of 'grid', which the loop uses, too
+hint: write into a list of its own, and store that after the loop
+par_note_once.cyp:39: note: this parallel loop runs in order on one core: 'out' is part of what the loop goes through
+hint: write into a list of its own, and store that after the loop

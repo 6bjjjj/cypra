@@ -35,6 +35,8 @@ pub enum Spot {
     Known(ModId, u32, u32, usize),
     /// The annotation at this line and column of a module in a .py file is not true, see `loosen`.
     Untrue(ModId, u32, u32),
+    /// A type variable about which something was asked before its type was known, see early.rs
+    Open(crate::types::OpenKey),
 }
 
 /// The way from the type of a variable to the type of a part of its value.
@@ -75,7 +77,7 @@ impl Checker {
             k => Kept::Leaf(k),
         })
     }
-    fn unkeep(&mut self, k: &Kept) -> Ty {
+    pub fn unkeep(&mut self, k: &Kept) -> Ty {
         let k = match k {
             Kept::Leaf(k) => k.clone(),
             Kept::List(a) => TyK::List(self.unkeep(a)),

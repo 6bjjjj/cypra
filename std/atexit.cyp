@@ -8,7 +8,7 @@
 # They run in reverse order: at the normal end, after exit() and after an exception that nobody caught, but not when the program is
 # killed. unregister() does not exist, because functions cannot be compared.
 
-extern def cys_at_exit(f: fn() -> None)
+extern def cys_at_exit(f: fn() -> None) at_exit
 
 _functions: list[fn() -> None] = []
 def _run():

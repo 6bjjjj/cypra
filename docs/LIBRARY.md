@@ -29,6 +29,7 @@ and every file begins with a short description.
 | System and files | [os](#os) · [os.path](#ospath) · [pathlib](#pathlib) · [io](#io) · [sys](#sys) · [glob](#glob) · [shutil](#shutil) · [tempfile](#tempfile) · [subprocess](#subprocess) · [signal](#signal) · [platform](#platform) · [errno](#errno) · [atexit](#atexit) · [gc](#gc) |
 | Several things at once | [threading](#threading) · [queue](#queue) · [concurrent.futures](#concurrentfutures) · [asyncio](#asyncio) |
 | Command line programs and messages | [argparse](#argparse) · [logging](#logging) · [warnings](#warnings) · [traceback](#traceback) · [doctest](#doctest) |
+| Web sites | [web](#web) · [web.app](#webapp) · [web.ui](#webui) · [web.forms](#webforms) · [web.data](#webdata) · [web.charts](#webcharts) · [web.motion](#webmotion) · [web.theme](#webtheme) · [web.icons](#webicons) · [web.core](#webcore) · [web.secure](#websecure) · [web.spring](#webspring) |
 | Network | [net](#net) · [http](#http) · [requests](#requests) · [requests.exceptions](#requestsexceptions) · [socket](#socket) · [urllib.parse](#urllibparse) · [urllib.request](#urllibrequest) · [urllib.error](#urlliberror) |
 | Games and pictures | [pygame](#pygame) · [pygame.color](#pygamecolor) · [pygame.constants](#pygameconstants) · [pygame.display](#pygamedisplay) · [pygame.draw](#pygamedraw) · [pygame.event](#pygameevent) · [pygame.font](#pygamefont) · [pygame.image](#pygameimage) · [pygame.joystick](#pygamejoystick) · [pygame.key](#pygamekey) · [pygame.locals](#pygamelocals) · [pygame.mask](#pygamemask) · [pygame.math](#pygamemath) · [pygame.mixer](#pygamemixer) · [pygame.mouse](#pygamemouse) · [pygame.rect](#pygamerect) · [pygame.sprite](#pygamesprite) · [pygame.surface](#pygamesurface) · [pygame.time](#pygametime) · [pygame.transform](#pygametransform) · [moderngl](#moderngl) · [gl2d](#gl2d) · [glm](#glm) · [noise](#noise) · [synth](#synth) · [quality](#quality) · [PIL](#pil) · [PIL.Image](#pilimage) |
 | Fast loops | [gpu](#gpu) · [simd](#simd) · [bits](#bits) · [hints](#hints) |
@@ -897,13 +898,13 @@ Reading and writing JSON.
 | `loads(text)`, `load(f)` | from a string, bytes or an open file to a `Value`, or directly to the type that the program asks for: `p: Point = json.loads(text)` or `json.loads[Point](text)` |
 | `parse(text)` | a `Node`: a document that is only read. It takes less time and memory than `loads()`, because a number or a text is made when it is asked for |
 | `Node` | `n["key"]`, `n[0]`, `.get(key)`, `in`, `len()`, loops over an array, `.items()` of an object, `.kind()`, `.is_null()`, `.as_int()`, `.as_float()`, `.as_str()`, `.as_bool()`, and `.value()`, which makes the `Value`. When an object has a name twice, the first one counts |
-| `dumps(value, indent=None, sort_keys=False, ensure_ascii=True, allow_nan=True, separators=None)` | to a string |
+| `dumps(value, indent=None, sort_keys=False, ensure_ascii=True, allow_nan=True, separators=None)` | to a string. `sort_keys` sorts numbers by their size; where the values of a dict have several types, and for an object with fields, the keys of the dicts in it are texts already: they are sorted as such, and `allow_nan=False` does not look at them. An object or a date as a key is written as its text, where Python raises `TypeError` |
 | `dump(value, f, ...)` | to a file, with the same options |
 | `of(x)` | makes a `Value` from data of Cypra, to mix different types |
 | `Value` | a JSON value. It is an `enum`: `Null`, `Bool(b)`, `Int(n)`, `Float(x)`, `Str(s)`, `Bytes(b)`, `List(items)` or `Obj(fields)` |
 | `.as_int()`, `.as_float()`, `.as_str()`, `.as_bool()`, `.as_bytes()`, `.as_list()`, `.as_obj()` | the value with its type, or `TypeError` if it has another type |
-| `.get(key)` | the value of a key, or `None` if there is none. `v["key"]` and `v[0]` give direct access |
-| `.kind()`, `.is_null()`, `.keys()`, `.values()`, `.items()` | the name of the type, is it `null`, and the contents of the object |
+| `.get(key)` | the value of a key, or `None` if there is none. `v["key"]` and `v[0]` give direct access. The keys are texts: a number is never found. In a program that makes a `Value` from a dict with numbers as keys, it is a `TypeError` where the object has the text of the number as a key |
+| `.kind()`, `.is_null()`, `.keys()`, `.values()`, `.items()` | the name of the type, is it `null`, and the contents of the object. `v is None` is true for `null`, too, and `v.get(name) is None` for a name that is missing and for one that is `null` |
 | `.append(x)`, `.extend(more)`, `.insert(index, x)`, `.remove(x)`, `.reverse()`, `.sort(key=None, reverse=False)`, `.index(x)`, `.count(x)` | the methods of the list inside; `AttributeError` if the value is no list |
 | `.pop(key, default)`, `.update(other)`, `.setdefault(key, default=None)`, `.clear()`, `.copy()` | the methods of the dict inside, or of the list where it has them |
 | `JSONDecoder()` | for a text with several values: `.decode(s)`, and `.raw_decode(s, idx=0)`, which returns the value and the position after it |
@@ -1883,7 +1884,7 @@ An HTTP client in the manner of the library `requests`, and a small server.
 | `Request` | what arrives at the server: `.method`, `.path`, `.params` (the parts `{name}` of the path), `.query`, `.headers`, `.body`, `.text`, `.form()` |
 | `Handler` | the type of a handler function: `fn(Request) -> Response` |
 | `text(s, status=200)`, `html(s, status=200)`, `json(s, status=200)`, `redirect(url, status=302)` | ready-made answers for the server |
-| `quote(s, safe="/")`, `unquote(s)`, `urlencode(d)`, `parse_query(s)` | encode links, and decode them |
+| `quote(s, safe="/")`, `unquote(s)`, `urlencode(d)`, `parse_query(s, most=0)` | encode links, and decode them; `most`: how many fields are allowed, 0 for any number |
 | `parse_url(url)`, `Url` | the parts of a link: `.host`, `.port`, `.target`, `.netloc()` |
 | `reason_phrase(status)` | the name of a code: 404 is `"Not Found"` |
 | `RequestException` | the base of the errors of requests. `.response`: the answer that raise_for_status() complained about |
@@ -1914,8 +1915,16 @@ task.join()
 404
 ```
 
-Links with `https` work on the side of the client; the server speaks `http` only. The library `requests` offers the same names as in Python: `requests.get(url).json()`. Every connection is served by a thread with its own copy of the captured variables, so handler functions do not share data that changes; send it through a `Channel` to a thread that owns it.
-Do not put the server directly on the internet, but behind a proxy.
+Links with `https` work on the side of the client; the server speaks `http` only. The library `requests` offers the same names as in Python: `requests.get(url).json()`. A few threads serve all the clients: as many as there are processors, and more when handlers wait for something. A client who is silent has no thread and takes only a few kilobytes. Every connection has its own copy of the captured variables, so handler functions do not share data that changes; send it through a `Channel` to a thread that owns it. When a handler changes such a variable, the program says so once when the server starts, on standard error (`CYPRA_NOTES=off` turns it off). Keeping those copies apart costs time after every request, more the more the handlers hold; when the compiler can prove that no handler changes anything, it costs nothing, and `cypra check --explain` says which function stands in the way.
+What the server does against attacks:
+
+- It refuses a request that another server in front of it could understand differently (request smuggling): two lengths, a length together with chunks, names of headers with other characters than the standard allows, more than one `Host`, chunks whose lines do not end as they should. The answer is 400, and the connection ends.
+- Nothing that a visitor sends becomes a line of its own in the head of an answer or in the log.
+- Nobody who sends or reads slowly keeps a thread. The head of a request has to be there within `timeout` seconds, however often a letter comes; a body and an answer have to go on, with 500 bytes a second on average. On Windows and macOS a client who reads slowly does keep a thread, up to `timeout` seconds without progress.
+- There are limits: 16 KB for the first line, 64 KB and 200 lines for the headers, `max_body` for the body, 10,000 fields for `form()`, a quarter of the memory for everything that waits to be sent or received, and another quarter for the threads whose handlers wait for something. When the files that the system allows run out, the connection that has been silent for the longest time is closed.
+- A visitor sees status 500 when a handler raises, not the error; that stands in the log.
+
+It cannot know who may see or change what: that, tokens against forged forms, and limits for each visitor are the work of the program. It speaks no `https`, so put a proxy in front of it that does. The proxy may also limit how many requests come from one address.
 
 ## `PIL`
 
@@ -2813,3 +2822,246 @@ WAV files, with the names of Python's module.
 | `WAVE_FORMAT_PCM` | the only format |
 
 **Differences from Python:** one class reads and writes, so Wave_read and Wave_write are the same; the file is kept in memory while it is open and written by close() or at the end of 'with'; getmarkers() does not exist.
+
+## `web`
+
+Web sites: components, forms, tables, charts and movement, and a server that protects them. Pages are made on the server, and most need no script at all. This module only describes the package; import what you need from the modules below.
+
+| Module | What is in it |
+|---|---|
+| [web.app](#webapp) | the server of the site, and the page that answers a request |
+| [web.ui](#webui) | components: navigation, cards, dialogs, menus, and how they are arranged |
+| [web.forms](#webforms) | forms that are checked on the server |
+| [web.data](#webdata) | tables that can be sorted, with pages |
+| [web.charts](#webcharts) | bars, lines, donuts and small trends as SVG |
+| [web.motion](#webmotion) | movement: on arrival, while scrolling, under the pointer |
+| [web.theme](#webtheme) | colours, corners and fonts of the whole site |
+| [web.icons](#webicons) | the icons |
+| [web.core](#webcore), [web.secure](#websecure), [web.spring](#webspring) | what the others are made of: for components of your own |
+
+```python
+import http, secrets
+from web.app import App, Ctx
+from web.theme import theme
+from web.ui import navbar, Nav, hero, button
+
+def home(ctx: Ctx): return ctx.page("Home", navbar("Acme", [Nav("Home", "/")]), hero("Hello", ctx.query("words", "A page"), button("Sign up", "/signup")))
+
+def site() -> App:
+    app = App(theme(brand="#1f6f5c"), secrets.token_bytes(32))
+    app.get("/", home)
+    return app                                  # site().serve(port=8000) is all that a real program needs
+
+def run(server: http.Server): server.serve_forever()
+server = site().build(0)                        # here: a free port and a thread, to look at the page
+task = spawn run(server)
+page = http.get(server.url, params={"words": "<script>alert(1)</script>"})
+print(page.status, page.headers["X-Frame-Options"], "<script" in page.text, "&lt;script&gt;" in page.text)
+server.close()
+task.join()
+```
+```text
+200 DENY False True
+```
+
+[examples/website.cyp](../examples/website.cyp) is a whole site with every component.
+
+What the package does for safety:
+
+- A text is always text: every component escapes it. Only `unsafe_trust_html` and `theme(unsafe_css=...)` take markup and styles as they are.
+- Every answer carries a strict Content-Security-Policy. A page allows no script, unless it has a button that opens a dialog, a drawer or a search, a copy button, a carousel or an effect of the pointer: then it allows the one script of the package, by its hash.
+- Every POST is refused unless it has the token of a form that this visitor was shown, and does not come from another site. When only the token is not the right one (two pages opened at once at the first visit), a form of `App.form` is shown again with what was typed.
+- The errors of a handler stand in the log, not in the page.
+
+Every connection has its own copy of the lists and objects that the handlers use from outside of them. A list in the memory is therefore no place for what visitors send: keep it in a file, in a database, or in a task that owns it and is asked through a `Channel`. When a handler changes such data, the program says so as soon as the server starts.
+
+Data that all visitors share belongs to one task:
+
+```python
+import http, secrets, threading
+from web.app import App, Ctx
+from web.theme import theme
+from web.ui import text
+
+struct Ask:
+    words: str                       # "" only asks for the list
+    answer: Channel[list[str]]
+
+def keeper(asks: Channel[Ask]):
+    notes: list[str] = []
+    for a in asks:
+        if a.words: notes.append(a.words)
+        a.answer.send(notes[:])
+
+def notes_site(asks: Channel[Ask]) -> http.Server:
+    def ask(words: str) -> list[str]:
+        answer = Channel[list[str]](1)
+        asks.send(Ask(words, answer))
+        return answer.recv()!
+    app = App(theme(), secrets.token_bytes(32))
+    app.get("/add", lambda ctx: ctx.page("Added", text(", ".join(ask(ctx.query("w"))))))
+    app.get("/", lambda ctx: ctx.page("Notes", text(", ".join(ask("")))))
+    return app.build(port=0)
+
+asks = Channel[Ask](16)
+spawn keeper(asks)
+notes_server = notes_site(asks)
+serving = threading.Thread(target=notes_server.serve_forever)
+serving.start()
+for word in ["tea", "milk"]: http.get(notes_server.url + "/add", params={"w": word})
+print("tea, milk" in http.get(notes_server.url + "/").text)
+notes_server.close()
+serving.join()
+```
+```text
+True
+```
+
+What it does not do: there is no login, no limit of requests for each visitor and no upload of files. It speaks `http` only, so a real site needs a proxy in front of it that speaks `https`; tell `App` the address of the site with `origin`. The few words of its own ("Menu", the messages of forms) are English. It was tested in Chromium, not in Firefox or Safari. Pages load nothing from other hosts and run no script of your own, because the headers forbid it. Parts of different kinds are written as arguments or as a tuple, `stack(badge("new"), "text")`; a list of them is a compile error.
+
+## `web.app`
+
+The server of a site.
+
+| Name | What it does |
+|---|---|
+| `App(theme: Theme, secret: list[u8], origin: str = "", language: str = "en", max_body: int = 1048576, compress: bool = True, subdomains: bool = False)` | a site. `secret`: 16 bytes or more, from `secrets.token_bytes(32)`; it signs the forms, so a form that was open when it changes has to be opened again. `origin`: the address as visitors write it, such as `"https://shop.example"`; without it the site answers only to the names of this computer. With an origin of `https` browsers that were there once use only `https` for this name for two years (`Strict-Transport-Security`), with `subdomains` also for every name below it. `language`: of the pages; Arabic, Hebrew and others are laid out from right to left. They are the fields `.theme`, `.secret`, `.origin`, `.language`, `.max_body`, `.compress`, `.subdomains` |
+| `App` | `.get(path, handler)`, `.post(path, handler)`: a handler gets a `Ctx` and returns an answer, `{name}` in the path stands for any part; `.form(spec, view, submit)`: shows the form and checks what comes back; the path of the form may have parts such as `{id}`, which are then those of the page that shows it. `submit` returns the path to go to, or `""` to show the form again; `.file(path, disk_path)`: one file, read now. Its ending says what it is: .css .js .svg .png .jpg .jpeg .webp .avif .gif .ico .woff2 .txt .json .csv .xml .pdf .zip .webmanifest .mp4 .mp3; others are sent as a download; `.serve(port: int = 8000, host: str = "127.0.0.1")`: runs the site; `.build(port, host) -> http.Server`: the server, not yet running; `.routes`, `.files` |
+| `Ctx` | one request. `.page(title, *parts, about: str = "", status: int = 200)`: the answer, a complete page; `.redirect(path)`: only to a path of this site; `.query(name, default="")`, `.param(name)`: from the address; `.data()`: the fields that were posted; `.state(form)`: an empty form; `.req`: the request of the module [http](#http); `.site`, `.visitor`, `.fresh`, `.token`: for the package itself |
+
+## `web.ui`
+
+Components. Each returns a part of a page, and takes texts and other parts. `id` is a name that you choose, unique in the page; `tone`, `size`, `look` and `side` are values of [web.core](#webcore).
+
+| Name | What it does |
+|---|---|
+| `box(*parts, pad=4, tone=Tone.PLAIN)`, `stack(*parts, gap=3)`, `row(*parts, gap=3, top=False, spread=False)`, `grid(*parts, cols=3, gap=4)` | arrange parts: with space around them, one below the other, side by side, in columns (fewer on small screens) |
+| `section(*parts, title="", id="", width=Size.L)`, `content(*parts)`, `split(side, main)` | a part of the page with a title (`id`: a link to `"#id"` leads there); the main part; a bar at the side with the main part |
+| `heading(*parts, level=2)`, `text(*parts, tone=Tone.PLAIN, size=Size.M)`, `code(s)`, `kbd(s)`, `link(label, href, current=False)` | writing |
+| `button(label, href="", look=Look.SOLID, tone=Tone.BRAND, size=Size.M, icon="", opens="")`, `copy_button(value, label="Copy")` | `href`: where it leads; `opens`: the `id` of a dialog, drawer or search that it opens (a menu and a popover have a button of their own); without both it sends the form around it |
+| `image(src, alt, width, height, lazy=True)`, `avatar(name, src="", size=Size.M)` | a picture; the picture of a person, or the first letters of the name. `src` is the path of a file of this site (`App.file`): the policy of the pages allows no others, and the words `alt` stand in the place of one |
+| `Nav(label, href, icon="")` | one entry of a navigation: `.label`, `.href`, `.icon` |
+| `navbar(brand, links=[], actions=None, sticky=True, here="")`, `sidebar(brand, links, here="")`, `tabs(links, here="")`, `breadcrumbs(links)`, `pagination(page, pages, base)`, `footer(*parts)` | navigation; `here` is the path of the page that is shown |
+| `hero(title, lead, *actions, eyebrow=None, art=None)`, `feature(icon, title, body, level=3)`, `price(name, amount, period, perks, action, best=False, level=3)`, `quote(words, who, role="")`, `logos(*parts)`, `cta(title, action, lead="")` | parts of a front page |
+| `card(*parts, title="", note="", level=3)`, `stat(label, value, change="", trend=[], good=Side.UP)`, `badge(label, tone=Tone.PLAIN)`, `empty_state(title, body, action=None, level=3)` | cards and numbers; `good` says which direction of a change is good; `level`: of the title among the headings of the page (2 when no `h2` stands above it), it looks the same |
+| `alert(*parts, tone=Tone.SOFT, title="")`, `toast(message, tone=Tone.GOOD, seconds=5)`, `progress(value, label, max=100.0)`, `spinner(label)`, `skeleton(lines=3)` | messages and waiting |
+| `dialog(id, title, *parts, size=Size.M)`, `drawer(id, title, *parts, side=Side.END)`, `menu(id, label, links)`, `popover(id, label, *parts)`, `tooltip(part, tip)`, `command(id, links, placeholder="Search")` | what opens over the page; `command` is a search through links |
+| `fold(title, *parts, open=False, group="")`, `accordion(*folds)`, `carousel(*slides, label)` | parts that fold, of a `group` one at a time; slides |
+
+## `web.forms`
+
+One description of a form makes the page and the checks on the server.
+
+| Name | What it does |
+|---|---|
+| `Kind` | `.TEXT`, `.EMAIL`, `.PASSWORD`, `.NUMBER`, `.DATE`, `.AREA`, `.SELECT`, `.RADIOS`, `.CHECKBOX`, `.SWITCH`, `.RANGE` |
+| `Field(name, label, kind=Kind.TEXT, required=True, low=0, high=200, options=[], hint="", auto="")` | `.name`, `.label`, `.kind`, `.required`, `.options`, `.hint`; `.low` and `.high` limit the length of a text, or a number (`NUMBER` and `RANGE` are whole numbers; without `high=` a number above 200 is refused, such as a year); `.auto` tells a password manager what to fill in |
+| `Form(action, fields, submit="Send")` | `.action`: the path that it is sent to; `.fields`; `.submit`: the words on the button; `.get(name)`: one field |
+| `State` | what was typed, and what is wrong with it. `.get(name) -> str`, `.ok() -> bool`, `.fail(name, message)`: for checks of your own, above the form when `name` is not one of its fields; `.values`, `.errors`, `.token`, `.action` (where the form goes, when its path has parts such as `{id}`) |
+| `form(spec, state, *parts)`, `field(spec, state, name)` | the whole form as a part of a page; one field of it, to arrange them yourself |
+| `validate(spec, data) -> State`, `check(spec)` | checks what was sent; raises `ValueError` when the form itself is wrong. `App.form` does both |
+| `filled(action, params) -> str` | the path with the parts such as `{id}` filled in, `""` when `params` lacks one. `App.form` does it with those of the page |
+| `post_button(ctx, label, action, look=Look.SOFT)`, `theme_toggle(ctx)` | a button that posts; the one between light and dark |
+
+```python
+from web.forms import Form, Field, Kind, validate
+spec = Form("/signup", [Field("name", "Your name", low=2, high=60), Field("email", "Email", Kind.EMAIL), Field("plan", "Plan", Kind.SELECT, options=["Free", "Team"])])
+st = validate(spec, {"name": "Lina", "email": "lina at example", "plan": "Gold"})
+print(st.ok(), sorted(st.errors))
+```
+```text
+False ['email', 'plan']
+```
+
+## `web.data`
+
+| Name | What it does |
+|---|---|
+| `table(head, rows, caption="")` | a table of texts, up to 1,000 rows |
+| `data_table(ctx, head, rows, size=25, caption="", key="")` | a table of any length that the visitor can sort, `size` rows on a page (at most 1,000). The server does both, from `sort`, `dir` and `page` in the address of the page; with a `key` these names begin with it, for a second table in the page or when the program uses one of the names itself |
+| `cell(value)`, `num(value, shown="")`, `mark(part, key="")` | the cells of a `data_table`: a text, a number (`shown`: how it is written), a part of a page that is sorted by `key` |
+| `Cell` | what they return: `.kind`, `.text`, `.number`, `.part` |
+
+## `web.charts`
+
+Charts as SVG, drawn on the server. For screen readers `bars` and `lines` come with a table, and the numbers of the other two stand in their names. A chart without values is an empty one; up to 1,000 values, and `nan` is a `ValueError`.
+
+| Name | What it does |
+|---|---|
+| `bars(labels, values, unit="", colour=1)` | one bar for each label; `colour`: 1 to 6 |
+| `lines(labels, series: dict[str, list[float]], unit="", area=False)` | up to six lines |
+| `donut(labels, values, unit="")` | parts of a whole |
+| `sparkline(values, colour=1, label="Trend")` | a small line without axes |
+
+## `web.motion`
+
+Movement without a script, except for the three effects of the pointer. Visitors who ask their system for less movement see the page without it.
+
+| Name | What it does |
+|---|---|
+| `enter(part, side=Side.UP, delay=0)`, `reveal(part, side=Side.UP, delay=0)`, `stagger(*parts, cols=3, gap=4)` | when the page opens; when the part comes into view; a grid whose parts come one after the other |
+| `parallax(part, depth=2)`, `scroll_progress(tone=Tone.BRAND)` | while scrolling |
+| `lift(part)`, `shine(part)`, `border_beam(part)`, `draw(part)` | rises under the pointer; a light runs over it; a light runs around it; the lines of an icon are drawn |
+| `shared(part, slot=1)` | the same part in two pages moves from its place in the one to its place in the other: with `theme(transitions=True)`. Not finished: Chromium breaks the movement off on some pages |
+| `marquee(*parts, speed=Size.M, reverse=False)` | a band that runs |
+| `gradient_text(s)`, `blur_words(s)`, `typewriter(s)`, `ticker(value, prefix="", suffix="")` | texts and numbers |
+| `spotlight(part)`, `tilt(part)`, `magnetic(part)` | follow the pointer, with the script of the package |
+
+## `web.theme`
+
+| Name | What it does |
+|---|---|
+| `theme(brand="#1f6f5c", accent="#c4701a", radius=12, font=Font.SYSTEM, mode=Mode.AUTO, stiffness=170.0, damping=18.0, light={}, dark={}, unsafe_css="", transitions=False) -> Theme` | the look of the whole site. `light` and `dark` replace single colours (`bg`, `card`, `ink`, `soft`, `line`, `brand`, `accent`, `good`, `warn`, `bad`, `c1` to `c6`); `stiffness` and `damping` are those of the springs. Raises `ValueError` when a text would be hard to read |
+| `Font`, `Mode` | `.SYSTEM`, `.SERIF`, `.MONO`, `.ROUNDED`; `.AUTO` (what the visitor's system says), `.LIGHT`, `.DARK` |
+| `Theme` | `.light`, `.dark`, `.radius`, `.font`, `.mode`, `.ease`, `.ms`, `.extra`, `.transitions` |
+| `stylesheet(t: Theme) -> str` | the CSS; `App` sends it |
+| `contrast(a: str, b: str) -> float`, `luminance(colour: str) -> float` | how well two colours read on each other (1 to 21, as in WCAG), and how bright one is |
+
+## `web.icons`
+
+| Name | What it does |
+|---|---|
+| `icon(name, size=20, line=1.8, label="")` | an icon; with a `label` a screen reader reads it |
+| `names() -> list[str]`, `paths(name) -> list[str]` | all icons; the lines of one |
+
+## `web.core`
+
+What a page is made of, for components of your own.
+
+| Name | What it does |
+|---|---|
+| `Html`, `Attrs` | a part of a page; attributes of one. `.markup` |
+| `Tone`, `Size`, `Look`, `Side` | `.PLAIN`, `.BRAND`, `.GOOD`, `.WARN`, `.BAD`, `.SOFT`; `.S`, `.M`, `.L`, `.XL`; `.SOLID`, `.SOFT`, `.GHOST`; `.UP`, `.DOWN`, `.START`, `.END` (the start is on the right in Arabic) |
+| `el(tag, cls, inner: Html, attrs: Attrs = ...)`, `attr(name, value) -> Attrs`, `classes(*names)`, `node(x)`, `render(x) -> str` | an element; an attribute, escaped (several are put together with `+`; an address that would run a script becomes `"#"`; names that run one, such as `onclick`, and `style` are a `ValueError`); names of classes; anything as a part: a text is escaped, a list or tuple is put together, `None` is nothing |
+| `unsafe_trust_html(markup)` | markup that you wrote yourself. Never give it anything that came from a visitor |
+| `anchor(id)`, `step(value, low, high, what)`, `tone_name(t)`, `size_name(s)`, `look_name(l)`, `side_name(s)` | check a name or a number, and the words for the classes |
+
+```python
+from web.core import el, attr, node, render
+def pill(words: str, hint: str): return el("span", "pill", node(words), attr("title", hint))
+print(render(pill("5 < 6", 'say "hi"')))
+```
+```text
+<span class="pill" title="say &quot;hi&quot;">5 &lt; 6</span>
+```
+
+## `web.secure`
+
+What keeps a page safe. The components and `App` use it already; it is useful for a server without them, too.
+
+| Name | What it does |
+|---|---|
+| `escape(s)` | a text for HTML |
+| `safe_url(url, schemes=...)`, `local_path(url)` | the address, or `"#"` when it could run a script; the path when it stays on this site, or `"/"`. A space becomes `%20` |
+| `safe_css(value)`, `hex_color(s)`, `json_for_script(value)` | a value for a style, or `""`; a colour, or `ValueError`; a value as JSON that can stand inside a script |
+| `security_headers(extra={}, https=False, frames=False, script="'self'", subdomains=False) -> dict[str, str]` | the headers of a page |
+| `cookies(header) -> dict[str, str]`, `cookie(name, value, seconds=0, script=False, secure=True, same_site="Lax") -> str` | reads the header `Cookie`; the text of `Set-Cookie` |
+| `new_token() -> str`, `form_token(secret, visitor) -> str`, `token_ok(secret, visitor, token) -> bool` | tokens against forged forms |
+| `refused(secret, visitor, token, site="", origin="", own="") -> str` | why a POST must not be taken, or `""` |
+
+## `web.spring`
+
+| Name | What it does |
+|---|---|
+| `spring(stiffness=170.0, damping=26.0, mass=1.0, points=40) -> (str, int)` | the movement of a spring as a CSS easing (`linear(...)`), and how many milliseconds it takes |
+

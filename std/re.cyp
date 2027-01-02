@@ -1303,12 +1303,12 @@ class Pattern:
 
 # ---------------------------------------------------------------- the other engine
 
-extern "re.h" def cyr_id() -> int
-extern "re.h" def cyr_matches(prog: list[u64], id: int, text: str, at: int, end: int, mode: int, out: list[int], most: int) -> int
-extern "re.h" def cyr_pages(prog: list[u64], id: int, text: str, at: int, every: bool, out: list[int]) -> int
-extern "re.h" def cyr_define(prog: list[u64], id: int, pages: list[int], answers: list[u64])
-extern "re.h" def cyr_known(pattern: str, flags: int) -> _Kept?
-extern "re.h" def cyr_keep(pattern: str, flags: int, kept: _Kept)
+extern "re.h" def cyr_id() -> int threadsafe
+extern "re.h" def cyr_matches(prog: list[u64], id: int, text: str, at: int, end: int, mode: int, out: list[int], most: int) -> int threadsafe changes out
+extern "re.h" def cyr_pages(prog: list[u64], id: int, text: str, at: int, every: bool, out: list[int]) -> int threadsafe changes out
+extern "re.h" def cyr_define(prog: list[u64], id: int, pages: list[int], answers: list[u64]) threadsafe
+extern "re.h" def cyr_known(pattern: str, flags: int) -> _Kept? threadsafe
+extern "re.h" def cyr_keep(pattern: str, flags: int, kept: _Kept) threadsafe
 
 # Places in a text as bytes and as characters. In UTF-8 the bytes behind the first one of a character begin with the bits 10.
 

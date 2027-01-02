@@ -340,7 +340,7 @@ fn rounds_of(srcs: &[LoopSrc]) -> Option<u64> {
 /// Finds the loops of the program that can run on all cores. `known`: the functions that are written; `notes`: functions that note a failure in a variable of
 /// the program instead of raising an error.
 pub fn find(c: &mut Checker, testing: bool, known: &[InstId], notes: &HashSet<InstId>) -> Found {
-    let fx = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), while_running: HashMap::new(), library: false, as_locals: HashMap::new(), apart: false, values: None };
+    let fx = Fx { c, sums: HashMap::new(), active: HashMap::new(), open: vec![], hidden: HashMap::new(), inside: HashMap::new(), frozen: HashSet::new(), links: HashMap::new(), touched: HashSet::new(), in_place: HashSet::new(), while_running: HashMap::new(), library: false, as_locals: HashMap::new(), apart: false, strict: false, values: None };
     let mut l = Look {
         fx, closures: HashMap::new(), contexts: HashMap::new(), acts: HashMap::new(), changers: HashSet::new(), guarded: HashSet::new(), late: HashSet::new(), notes: notes.clone(), weights: HashMap::new(), found: Found::default(),
     };
@@ -701,7 +701,7 @@ impl Look<'_> {
                     let x = self.fx.c.externs[*i as usize].def.clone();
                     let number = |t: Ty| matches!(self.fx.c.t.k(t), TyK::Int(_) | TyK::F64 | TyK::F32 | TyK::Bool);
                     let bits = self.fx.c.bits_function(*i).is_some() && number(e.ty) && v.iter().all(|x| number(x.ty));
-                    let math = bits || x.ext.as_ref().is_some_and(|x| x.header.as_deref() == Some("math.h"));
+                    let math = bits || self.fx.c.of_math(*i) && !self.fx.c.writes_sign(*i);
                     // random bits of the operating system: their order means nothing
                     if !math && x.name != "cys_random_u64" {
                         out.wild = true;

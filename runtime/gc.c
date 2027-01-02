@@ -70,10 +70,24 @@ static void* os_reserve(size_t n) {
   void* p = mmap(NULL, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   return p == MAP_FAILED ? NULL : p;
 }
-static bool os_commit(void* p, size_t n) { return mprotect(p, n, PROT_READ | PROT_WRITE) == 0; }
+static bool os_commit(void* p, size_t n) { /* whole pages: some systems have pages of 64 KB, more than the steps of a small heap */
+  const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE), from = (uintptr_t)p & ~(page - 1), to = ((uintptr_t)p + n + page - 1) & ~(page - 1);
+  return mprotect((void*)from, to - from, PROT_READ | PROT_WRITE) == 0;
+}
 static void os_decommit(void* p, size_t n) { madvise(p, n, MADV_DONTNEED); mprotect(p, n, PROT_NONE); }
 static void os_release(void* p, size_t n) { munmap(p, n); }
 #endif
+void* cy_table_room(size_t n) {
+  void* p = os_reserve(n);
+  if (!p || !os_commit(p, n)) fatal("out of memory");
+  return p;
+}
+const void* cy_table_ready(const void** place, void* mine, size_t n) {
+  const void* first = NULL;
+  if (__atomic_compare_exchange_n(place, &first, (const void*)mine, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return mine;
+  os_release(mine, n);
+  return first;
+}
 
 /* ------------------------------------------------------------------ heap layout */
 
@@ -161,6 +175,9 @@ struct CyHeap {
   i64 count;
   uintptr_t* finals;               /* objects with finalizers; bit 0 = dead, finalizer pending */
   size_t nfinals, cfinals, pending;
+  size_t carried;                  /* bytes that are being carried out of the region that ends, see keep_score() */
+  size_t looked, open_at[8];       /* cy_finals_open(): of the first `looked` entries of finals only those in open_at[] held something open */
+  u32 nopen_at;
   bool finalizing;
   u32 chunk;                       /* bytes to hand out at a time to the inline allocator */
   u64 stress;                      /* testing aid: CY_GC_STRESS=n collects after every n bytes and wipes dead objects */
@@ -297,11 +314,15 @@ static CY_COLD void join_runs(CyHeap* h) {
   }
 }
 
-/* Commits the descriptors of blocks below n. */
+/* Commits the descriptors and the marks of blocks below n. The marks of a block take 1 KB, and Windows counts what is committed, touched or not: a server
+   with a thread for each of 1000 visitors would ask for a gigabyte for marks alone. So the heap of a thread begins with 32 blocks and doubles. */
 static bool make_ready(CyHeap* h, u32 n) {
   if (n <= h->ready) return true;
-  u32 to = MIN((n + 1023) & ~1023u, h->nblocks);
-  if (!os_commit(h->blocks + h->ready, (to - h->ready) * sizeof(Block)) ||
+  u32 step = h->is_main ? 1024 : 32;
+  while (step < h->ready && step < 1024) step *= 2;
+  u32 to = MIN((n + step - 1) & ~(step - 1), h->nblocks);
+  const u32 have = MIN((h->ready + 1023) & ~1023u, h->nblocks), want = MIN((to + 1023) & ~1023u, h->nblocks); /* descriptors: whole pages, whatever their size */
+  if ((have < want && !os_commit(h->blocks + have, (want - have) * sizeof(Block))) ||
       !os_commit(marks_of(h, h->ready), (to - h->ready) * MARK_WORDS * 8) ||
       !os_commit(texts_of(h, h->ready), (to - h->ready) * MARK_WORDS * 8)) return false;
   h->ready = to;
@@ -313,17 +334,19 @@ static bool make_ready(CyHeap* h, u32 n) {
 #define PAGE_BLOCKS ((u32)(2 << 20 >> BLOCK_SHIFT))
 
 static void trim(CyHeap* h, u64 excess, u32 unit);
-static bool commit_blocks(CyHeap* h, u32 i, u32 n) {
+/* `whole`: may begin before i, at the start of a piece of 2 MB. */
+static bool commit_blocks(CyHeap* h, u32 i, u32 n, bool whole) {
   u32 end = i + n, missing = 0;
   /* Free places that nobody could use, because they were too small or somewhere else, go back to the system before new memory comes from there. Otherwise a
      program that makes a few large lists again and again has in the end nearly twice as much as it ever used at one time. */
   for (u32 k = i; k < end; k++) missing += !h->blocks[k].committed;
   const u64 wanted = h->committed + missing, enough = h->taken + n + (h->taken + n) / 8 + PAGE_BLOCKS;
   if (missing && wanted > enough) trim(h, wanted - enough, PAGE_BLOCKS);
-  if (h->committed >= PAGE_BLOCKS) while (i % PAGE_BLOCKS && !h->blocks[i].committed && !h->blocks[i - 1].committed) i--; /* free ones, too */
+  if (whole && h->committed >= PAGE_BLOCKS) while (i % PAGE_BLOCKS && !h->blocks[i].committed && !h->blocks[i - 1].committed) i--; /* free ones, too */
   for (; i < end; i++) {
     if (h->blocks[i].committed) continue;
-    u32 ahead = MAX(end, i + MIN(MAX(h->committed / 8, 16), 256)), stop = i + 1;
+    const u32 few = h->is_main ? 16 : MIN(MAX(h->committed, 2), 16);
+    u32 ahead = MAX(end, i + MIN(MAX(h->committed / 8, few), 256)), stop = i + 1;
     if (h->committed >= PAGE_BLOCKS) ahead = (ahead + PAGE_BLOCKS - 1) & ~(PAGE_BLOCKS - 1);
     ahead = MIN(h->ready, ahead);
     while (stop < ahead && !h->blocks[stop].committed) stop++;
@@ -368,7 +391,12 @@ static u32 alloc_blocks(CyHeap* h, u32 n, bool roomy) {
     if (n <= h->nblocks - h->top) {
       u32 left = h->nblocks - h->top - n, room = stays ? ROOM * n : roomy ? MIN(n, left) : 0, wanted = wanted_before(h, h->top);
       u32 gap = wanted >= ROOMY && wanted <= airy / (ROOM + 1) ? MIN(ROOM * wanted, left - room) : n > 1 ? MIN(wanted, (left - room) / 4) : 0;
-      if (!make_ready(h, h->top + gap + n + room) && (trim(h, 16, 1), !make_ready(h, h->top + gap + n + room))) return NIL;
+      if (!make_ready(h, h->top + gap + n + room)) {
+        /* Memory is short, and places that are only kept free need marks, too. A free run has its marks already; without one, new addresses for the object alone. */
+        if ((i = find_run(h, n, n, ANY)) != NIL || (join_runs(h), i = find_run(h, n, n, ANY)) != NIL) goto run;
+        gap = room = 0;
+        if (!make_ready(h, h->top + n) && (trim(h, 32, 1), !make_ready(h, h->top + n))) return NIL;
+      }
       if (gap) put_run(h, h->top, gap);
       i = h->top + gap;
       h->top = i + n + room;
@@ -378,6 +406,7 @@ static u32 alloc_blocks(CyHeap* h, u32 n, bool roomy) {
     }
     if ((i = find_run(h, n, n, ANY)) == NIL && (join_runs(h), i = find_run(h, n, n, ANY)) == NIL) return NIL;
   }
+run:
   take_run(h, i);
   u32 rest = h->blocks[i].run.n - n, skip = 0;
   if (rest && i && h->blocks[i - 1].slot == 0) skip = n == 1 ? rest : wanted_before(h, i) ? rest / 2 : 0; /* leave space to the large object before, */
@@ -391,9 +420,9 @@ static u32 alloc_blocks(CyHeap* h, u32 n, bool roomy) {
   if (skip) put_run(h, i, skip);
   i += skip;
 found:
-  if (commit_blocks(h, i, n)) { take(h, n); return i; }
-  trim(h, n + 16, 1); /* the system has no more memory for us: move some here from other free blocks */
-  if (commit_blocks(h, i, n)) { take(h, n); return i; }
+  if (commit_blocks(h, i, n, true)) { take(h, n); return i; }
+  trim(h, n + 16, 1); /* the system has no more memory for us: move some here from other free blocks, only for the object */
+  if (commit_blocks(h, i, n, false)) { take(h, n); return i; }
   put_run(h, i, n);
   return NIL;
 }
@@ -671,8 +700,9 @@ static void reset_cursors(CyHeap* h) {
   h->binmask = 0;
 }
 
+#define LIGHT 64 /* a thread with a heap of fewer blocks has no ballast, which would be larger than all the rest */
 static void set_aside_spare(CyHeap* h) {
-  if (!h->has_ballast) h->has_ballast = os_commit(h->ballast, BALLAST);
+  if (!h->has_ballast && (h->is_main || h->committed >= LIGHT)) h->has_ballast = os_commit(h->ballast, BALLAST);
   if (h->spare != NIL || (h->spare = alloc_blocks(h, 1, false)) == NIL) return;
   h->blocks[h->spare].kind = SPARE;
 }
@@ -748,6 +778,7 @@ static void run_finalizers(CyHeap* h) {
       if (!(o & 1)) continue;
       h->finals[i] = h->finals[--h->nfinals];
       h->pending--;
+      h->looked = h->nopen_at = 0; /* an entry that was not looked at may lie here now */
       finalize((CyObj*)(o - 1));
       odd();
     }
@@ -811,7 +842,8 @@ static __attribute__((noinline)) void collect(CyHeap* h) {
   cy_th.collections++;
   mark_stack(h, &regs);
   mark_conservative(h, (const char*)&cy_th.extra, (const char*)(&cy_th.extra + 1));
-  if (cy_mark_fibers) cy_mark_fibers(h, mark_conservative);
+  void (*others)(CyHeap*, void (*)(CyHeap*, const char*, const char*)) = __atomic_load_n(&cy_mark_fibers, __ATOMIC_ACQUIRE);
+  if (others) others(h, mark_conservative);
   Marker m = marker_open(h);
   if (h->is_main) for (u32 i = 0; i < cy_global_count; i++) visit(&m, load_ref((const char*)((uintptr_t)cy_globals[i] & ~(uintptr_t)1), (uintptr_t)cy_globals[i] & 1));
   marker_close(&m);
@@ -953,7 +985,7 @@ static char* next_slots(CyHeap* h, u32 c, u32 tid, u32 size, size_t* bytes) {
 /* Ctrl+C ends a loop that allocates without ever waiting. A function for the signal is not called here: it could change the very list that is growing.
    With fibers their scheduler may be at work, which must not be left in the middle. */
 static CY_COLD void look_for_signals(const CyHeap* h) {
-  if (cy_signal_here() && !h->finalizing && !h->in_oom && !cy_sleep_hook && cy_signal_throws()) cy_signal_answer();
+  if (cy_signal_here() && !h->finalizing && !h->in_oom && !__atomic_load_n(&cy_sleep_hook, __ATOMIC_RELAXED) && cy_signal_throws()) cy_signal_answer();
 }
 #define LOOK_FOR_SIGNALS(h) do { if (CY_UNLIKELY(__atomic_load_n(&cy_signals, __ATOMIC_RELAXED) != 0)) look_for_signals(h); } while (0)
 
@@ -1052,6 +1084,26 @@ u32 cy_finals_where(u32 tid, bool (*is)(const void* obj)) {
     if (o->tid == tid && is(o)) n++;
   }
   return n;
+}
+/* How many objects with a finalizer of this thread hold something open, as `open` says of one. One that holds nothing open never does so again (a closed file stays closed,
+   and so does a handle), so it is not asked a second time: a server asks after every client, and its list has the client of every request since the last collection. */
+bool cy_finals_to_ask(void) { const CyHeap* h = cy_th.heap; return h->looked < h->nfinals || h->nopen_at; }
+u32 cy_finals_open(bool (*open)(const void* obj)) {
+  CyHeap* h = cy_th.heap;
+  #define OBJ_(i) ((const void*)(h->finals[i] & ~(uintptr_t)1))
+  u32 k = 0, more = 0;
+  for (u32 i = 0; i < h->nopen_at; i++) if (open(OBJ_(h->open_at[i]))) h->open_at[k++] = h->open_at[i];
+  size_t i = h->looked;
+  for (; i < h->nfinals; i++) {
+    if (!open(OBJ_(i))) continue;
+    if (k == sizeof h->open_at / sizeof *h->open_at) break;
+    h->open_at[k++] = i;
+  }
+  h->looked = i;
+  h->nopen_at = k;
+  for (; i < h->nfinals; i++) more += open(OBJ_(i)); /* more open ones than are remembered: these are looked at each time */
+  #undef OBJ_
+  return k + more;
 }
 void* cy_alloc_final(size_t size, u32 tid) {
   CyHeap* h = cy_th.heap;
@@ -1250,10 +1302,12 @@ static u64 undo_moves(CyHeap* h, const CyRegion* r, char** cur, const u8* classe
 }
 
 /* Going in and out takes as long as some allocations. The garbage itself costs little while nearly nothing is live: it stays in the caches, and
-   collections are free. The more is live, the more a collection costs, and every byte of garbage brings the next one closer. */
-static void keep_score(const CyHeap* h, CySite* site, u64 freed, u32 n) {
+   collections are free. The more is live, the more a collection costs, and every byte of garbage brings the next one closer.
+   What the call returns is no garbage, and carrying it out means to copy it twice: 1 KB takes a quarter of the time of going in and out. */
+static void keep_score(CyHeap* h, CySite* site, u64 freed, u32 n) {
+  freed -= MIN(freed, (u64)h->carried);
   u64 need = h->live < ((u64)1 << 20) ? 5000 : n > 8 ? 500 : 160;
-  i32 score = __atomic_load_n(&site->score, __ATOMIC_RELAXED) + (i32)MIN(freed * 4 / need, 32) - 4;
+  i32 score = __atomic_load_n(&site->score, __ATOMIC_RELAXED) + (i32)MIN(freed * 4 / need, 32) - 4 - (i32)MIN(h->carried >> 10, 32);
   if (score <= -32) {
     __atomic_store_n(&site->skip, 1000, __ATOMIC_RELAXED);
     score = -28; /* one more like that is enough the next time */
@@ -1346,7 +1400,10 @@ static char* put_back(const Moved_out* m, const char* from) {
 static __attribute__((noinline)) char* move_small(const Moved_out* m, char* p, CyRegion* r, const u8* classes, u32 n, CySite* site) {
   char from[m->whole];
   memcpy(from, p - m->at, m->whole);
+  CyHeap* h = cy_th.heap;
+  h->carried = m->whole;
   cy_region_leave(r, classes, n, site);
+  h->carried = 0;
   return put_back(m, from);
 }
 void cy_region_leave_text(CyS* text, CyRegion* r, const u8* classes, u32 n, CySite* site) {
@@ -1459,6 +1516,7 @@ bool cy_reaches(const void* root, const void* target) {
     for (size_t i = 0; i < n && !hit; i++)
       for (u32 k = 0; k < t->nptrs && !hit; k++) hit = reach_step(&r, load_ref(o + sizeof(CyObj) + i * t->size, t->ptrs[k]), target);
   }
+  cy_th.reach_full = r.full && !hit;
   hit |= r.full;
   free(r.todo);
   free(r.seen);
@@ -1495,7 +1553,7 @@ static bool extend_large(CyHeap* h, u32 i, size_t size, bool unset) {
     u32 free = 0;
     while (free < more && next + free < h->top && h->blocks[next + free].kind == FREE) free += h->blocks[next + free].run.n;
     if (free < more && next + free != h->top) return false;
-    if (!make_ready(h, next + more) || !commit_blocks(h, next, more)) return false;
+    if (!make_ready(h, next + more) || !commit_blocks(h, next, more, true)) return false;
     for (u32 k = next; k < next + free;) { u32 run = h->blocks[k].run.n; take_run(h, k); k += run; }
     if (free > more) put_run(h, next + more, free - more);
     if (free < more) {
@@ -1664,14 +1722,17 @@ static void thread_start(void* stack_base, bool is_main) {
   if (!is_main && !pthread_getattr_np(pthread_self(), &a)) {
     void* lo;
     size_t n;
-    if (!pthread_attr_getstack(&a, &lo, &n)) stack_base = MAX((char*)stack_base, (char*)lo + n);
+    /* glibc puts the static variables of the thread between the first frame and the top of its memory: those of the runtime alone take 85 KB (tables of hints
+       about texts and dicts). The collector has nothing to find there, as on Windows and macOS, where they lie elsewhere; what it must see is marked by name.
+       So the stack ends a little above the frame that the thread gave. */
+    if (!pthread_attr_getstack(&a, &lo, &n)) stack_base = stack_base && (char*)stack_base + 512 < (char*)lo + n ? (char*)stack_base + 512 : (char*)lo + n;
     pthread_attr_destroy(&a);
   }
 #endif
   if (!type_refs) describe_types(); /* the main thread comes first */
   cy_th.handlers = NULL;
   cy_th.extra = NULL;
-  cy_th.stack_base = (void*)((uintptr_t)stack_base & ~(uintptr_t)7);
+  CY_STACK((void*)((uintptr_t)stack_base & ~(uintptr_t)7));
   CyHeap* h = cy_th.heap = heap_new(is_main ? MAIN_HEAP : THREAD_HEAP, (u64)(is_main ? 64 : 8) << 20, is_main);
   if (is_main) main_heap = h;
   reset_cursors(h);
@@ -1714,6 +1775,21 @@ void cy_thread_destroy(void) {
 #endif
   os_release(h->reservation, h->reserved);
   memset(&cy_th, 0, sizeof cy_th);
+}
+
+/* For the end of a program that uses Python: it gets its objects back. Nothing else is finalized, and the memory stays as it is: tasks that nobody has waited for may
+   still read it, and use channels and files. */
+void cy_heap_finish(void) {
+  CyHeap* h = cy_th.heap;
+  for (int round = 0; round < 10; round++) { /* a finalizer may make more of them */
+    for (size_t i = 0; i < h->nfinals; i++)
+      if (!(h->finals[i] & 1) && ((const CyObj*)h->finals[i])->tid == CY_T_PY) {
+        h->finals[i] |= 1;
+        h->pending++;
+      }
+    if (!h->pending) return;
+    run_finalizers(h);
+  }
 }
 
 void cy_heap_reset(void) {
@@ -1844,7 +1920,19 @@ static CY_COLD bool deep_room(CyDeep* d, size_t k) {
   for (d->used = 0; d->used < k; d->used++) *shown_find(d, d->at[d->used]) = (struct Shown){ d->at[d->used], (i32)d->used };
   return true;
 }
+void cy_too_deep(void) { cy_raise(CY_E_RUNTIME, NULL, "maximum recursion depth exceeded: the data is nested too deeply"); }
+bool cy_show_deep(const void* obj); /* also in gen.h */
+/* For functions of the library that make the text of containers themselves, see bg_show_enter() */
+bool cy_show_enter(const void* o) {
+  const i32 n = cy_th.show_depth;
+  if (n >= CY_SHOWN) return cy_show_deep(o);
+  for (i32 i = 0; i < n; i++) if (cy_th.showing[i] == o) return false;
+  cy_th.showing[n] = o;
+  cy_th.show_depth = n + 1;
+  return true;
+}
 bool cy_show_deep(const void* obj) {
+  cy_deep();
   for (i32 i = 0; i < CY_SHOWN; i++) if (cy_th.showing[i] == obj) return false;
   const size_t k = (size_t)(cy_th.show_depth - CY_SHOWN);
   if (!cy_th.deep) cy_th.deep = calloc(1, sizeof(CyDeep));
@@ -2145,7 +2233,7 @@ static void take_calls_file(void) { /* at the start: neither the program nor wha
   memcpy(calls_file, w, sizeof w);
   SetEnvironmentVariableW(L"CYPRA_CALLS", NULL);
 #else
-  const char* s = getenv("CYPRA_CALLS");
+  const char* s = cy_getenv("CYPRA_CALLS");
   if (!s || !(calls_file = strdup(s))) return;
   unsetenv("CYPRA_CALLS");
 #endif
@@ -2219,7 +2307,7 @@ void cy_uncaught(CyExc* e) {
   }
   put(&t, "\n", 1);
   const bool given = (calls || (plain && !e->loc)) && give_calls(e->loc);
-  if (calls && !given && !getenv("CYPRA_REPL")) putf(&t, "hint: run it with --debug to see the calls that led here\n");
+  if (calls && !given && !cy_getenv("CYPRA_REPL")) putf(&t, "hint: run it with --debug to see the calls that led here\n");
   cy_out_flush();
   write_stderr(t.p, t.len);
   cy_signals_end(false); /* the threads that have to be finished may take for ever */
@@ -2457,22 +2545,17 @@ CyR cys_loc_text(const void* p) {
 
 /* For the modules threading and atexit, which keep the functions reachable: as in Python the threads are finished first, then come the functions of atexit. */
 static CyClosure* at_exit[2];
-static void (*next_hook)(void);
 static void run_at_exit(void) {
   for (int i = 0; i < 2; i++) {
     const CyClosure* f = at_exit[i];
     at_exit[i] = NULL;
-    if (f) ((void (*)(void*))f->code)(f->env);
+    if (!f) continue;
+    cy_out_flush();
+    ((void (*)(void*))f->code)(f->env);
   }
-  if (next_hook) next_hook();
 }
-static void hook_exit(int i, void* f) {
-  at_exit[i] = f;
-  if (cy_exit_hook != run_at_exit) next_hook = cy_exit_hook;
-  cy_exit_hook = run_at_exit;
-}
-void cys_at_exit(void* f) { hook_exit(1, f); }
-void cys_finish_threads(void* f) { hook_exit(0, f); }
+void cys_at_exit(void* f) { at_exit[1] = f; }
+void cys_finish_threads(void* f) { at_exit[0] = f; }
 
 #ifdef CY_MT
 static void os_sleep_long(void) {
@@ -2492,13 +2575,17 @@ void cy_exit(i64 code) {
   if (__atomic_exchange_n(&ending, 1, __ATOMIC_ACQ_REL) && __atomic_load_n(&by, __ATOMIC_RELAXED) != cy_th.heap) for (;;) os_sleep_long();
   __atomic_store_n(&by, cy_th.heap, __ATOMIC_RELAXED);
 #endif
-  void (*hook)(void) = cy_exit_hook;
   /* The functions belong to the main thread, like all objects that they know. When another thread ends the program, that one may be in the middle of
      changing them: they are left out. */
-  if (hook && cy_th.heap == main_heap) {
+  if (cy_th.heap == main_heap) {
+    run_at_exit();
+    /* (one of them may have used Python for the first time) */
+    void (*hook)(void) = cy_exit_hook;
     cy_exit_hook = NULL;
-    cy_out_flush();
-    hook();
+    if (hook) {
+      cy_out_flush();
+      hook();
+    }
   }
   cy_signals_end(true);
   cy_io_shutdown();

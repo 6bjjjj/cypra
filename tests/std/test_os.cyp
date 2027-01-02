@@ -1,4 +1,4 @@
-import stat, os
+import stat, os, time
 import os.path
 from os import path
 
@@ -60,6 +60,32 @@ test "directories":
     os.unlink(path.join(sub, "two.txt"))
     os.removedirs(sub)
     assert not path.exists(d)
+
+def hold(p: str, open_now: Channel[int]):
+    with open(p) as f:
+        open_now.send(1)
+        time.sleep(0.05)
+
+test "a file that somebody reads is replaced":
+    d = scratch("replace")
+    a, b = path.join(d, "a.txt"), path.join(d, "b.txt")
+    with open(a, "w") as f: f.write("old")
+    for i in range(300):                                    # Windows refuses while a virus scanner looks at the file that was just written
+        with open(b, "w") as f: f.write(f"new {i}")
+        os.replace(b, a)
+        assert open(a).read() == f"new {i}" and not path.exists(b)
+    with open(b, "w") as f: f.write("last")
+    ready = Channel[int](1)
+    t = spawn hold(a, ready)
+    ready.recv()
+    os.replace(b, a)
+    t.join()
+    assert open(a).read() == "last"
+    os.mkdir(b)
+    assert fails(lambda: os.replace(a, b)).startswith("PermissionError" if os.name == "nt" else "IsADirectoryError")
+    os.rmdir(b)
+    os.remove(a)
+    os.rmdir(d)
 
 test "current directory and process":
     d = scratch("cwd")

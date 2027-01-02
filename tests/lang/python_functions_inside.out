@@ -1,0 +1,5 @@
+exit 1
+python_functions_inside.cyp:7:13: error: a value of type list[fn() -> int] cannot be passed to Python
+ 7 | print(b.len(fs))
+                 ^^
+  hint: a function can only be passed on its own
